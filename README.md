@@ -18,9 +18,14 @@
 - With a local engine or the built-in voices, the text never leaves your PC（ローカルエンジン／ブラウザ内蔵の音声では、テキストが PC の外に出ることはありません）
 - Only if you point the OpenAI-compatible API at a cloud server (e.g. api.openai.com) is text sent to that server（OpenAI 互換 API でクラウドのサーバーを指定した場合に限り、テキストがそのサーバーへ送られます）
 
+### Supported Browsers（対応ブラウザ）
+- Brave — verified by the author（作者の環境で動作確認済み）
+- Google Chrome / Microsoft Edge — the same package works as-is (Chromium / Manifest V3); other Chromium-based browsers may also work but are unverified（同じパッケージがそのまま動作します。その他の Chromium 系ブラウザは動作する可能性がありますが未検証です）
+- Firefox / Safari — not supported（対応していません。Firefox は別途移植が必要です）
+
 ### Installation（インストール）
 1. Download the zip from Releases and unzip it（Releases から zip をダウンロードして展開）
-2. Open `brave://extensions` (Brave) or `chrome://extensions` (Chrome) and turn on Developer mode（拡張機能のページでデベロッパーモードを ON）
+2. Open `brave://extensions` (Brave), `chrome://extensions` (Chrome) or `edge://extensions` (Edge) and turn on Developer mode（拡張機能のページでデベロッパーモードを ON）
 3. Choose "Load unpacked" and select the unzipped folder（「パッケージ化されていない拡張機能を読み込む」で展開したフォルダを選択）
 4. If you use a VOICEVOX-compatible engine, start it first（VOICEVOX 互換エンジンを使う場合は、先にエンジンを起動してください）
 
