@@ -11,6 +11,7 @@
   - Built-in browser voices (Web Speech API) — no engine needed, multilingual（ブラウザ内蔵の音声 — エンジン不要・多言語対応）
   - OpenAI-compatible API (`/v1/audio/speech`) — e.g. Kokoro-FastAPI locally, or OpenAI itself（OpenAI 互換 API — ローカルの Kokoro-FastAPI や OpenAI 本家など）
 - Optional auto-read when a reply completes（返信が完成したら自動で読む設定も可能）
+- Master on/off toggle — a floating 🔊/🔇 button in the page and a switch at the top of the popup; OFF stops playback, suppresses auto-read and hides the bubble buttons（読み上げ全体の ON／OFF トグル — 画面右下の 🔊/🔇 ボタンとポップアップ上部のスイッチ。OFF で再生停止・自動読み上げ抑制・バブルボタン非表示）
 - The bubble being read pulses gently, and its button turns into a stop button（読み上げ中のバブルが控えめに明滅し、ボタンが停止ボタンに変わります）
 - UI in English / Japanese, following your browser language（UI はブラウザの言語設定に追随して英語／日本語）
 
@@ -31,6 +32,7 @@
 
 ### Usage（使い方）
 - Click the 🔊 button on a bubble to read it; click again (or press `Alt+Shift+S`) to stop（バブルの 🔊 をクリックで読み上げ。再度クリック、または `Alt+Shift+S` で停止）
+- The floating button at the bottom-right of the page toggles reading on/off as a whole（画面右下のボタンで、読み上げ全体を ON／OFF できます）
 - Open the popup from the toolbar icon to set each side's voice（ツールバーのアイコンから、側ごとの声を設定）:
   - Engine type / engine URL / speaker or voice（エンジンの種類／エンジン URL／話者または音声）
   - Speed / volume / pause between sentences（速さ／音量／文の間）

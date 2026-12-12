@@ -12,12 +12,23 @@
   input[type="range"] { width: 100%; }
   .row { display: flex; gap: 8px; margin-top: 10px; }
   button { flex: 1; padding: 6px; cursor: pointer; }
+  .master { display: flex; align-items: center; justify-content: space-between; margin: 8px 0 2px; padding: 8px 10px; border: 1px solid #ddd; border-radius: 8px; font-size: 14px; font-weight: 600; }
+  .switch { position: relative; width: 46px; height: 26px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch .track { position: absolute; inset: 0; border-radius: 999px; background: #ccc; transition: background .15s; cursor: pointer; }
+  .switch .track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 999px; background: #fff; transition: left .15s; }
+  .switch input:checked + .track { background: #d65aaa; }
+  .switch input:checked + .track::after { left: 23px; }
   .note { color: #888; font-size: 11px; margin-top: 10px; }
   #status { color: #888; font-size: 11px; margin-top: 6px; min-height: 14px; }
 </style>
 </head>
 <body>
   <h1>🔊 YoMuse（よむーず）</h1>
+  <div class="master">
+    <span data-i18n="masterToggle">読み上げ</span>
+    <label class="switch"><input type="checkbox" id="enabled" checked><span class="track"></span></label>
+  </div>
 
   <h2 data-i18n="sectionAgent">Muse の声</h2>
   <label for="engineType" data-i18n="engineType">エンジンの種類</label>

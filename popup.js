@@ -4,6 +4,7 @@
 'use strict';
 
 const DEFAULTS = {
+  enabled: true, // master on/off (shared with the in-page toggle button)
   engineType: 'api',
   engineUrl: 'http://127.0.0.1:50021',
   speakerId: 3,
@@ -131,6 +132,7 @@ async function applyType(side, s) {
 
 async function init() {
   const s = await chrome.storage.sync.get(DEFAULTS);
+  $('enabled').checked = s.enabled !== false;
   for (const side of SIDES) {
     $(side.el.type).value = s[side.key.type] || 'api';
     $(side.el.url).value = s[side.key.url];
@@ -207,6 +209,16 @@ async function sendToTab(payload) {
     return false;
   }
 }
+
+// Master on/off, mirrored by the floating toggle button in the page.
+// Turning OFF also stops any playback already in progress.
+$('enabled').addEventListener('change', async (e) => {
+  await chrome.storage.sync.set({ enabled: e.target.checked });
+  if (!e.target.checked) {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id) chrome.tabs.sendMessage(tab.id, { type: 'stop' }).catch(() => {});
+  }
+});
 
 $('test').addEventListener('click', async () => {
   setStatus(msg('statusPlaying'));

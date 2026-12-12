@@ -18,6 +18,7 @@
 'use strict';
 
 const DEFAULTS = {
+  enabled: true, // master on/off: false stops playback, suppresses auto-read, hides bubble buttons
   engineType: 'api',
   engineUrl: 'http://127.0.0.1:50021', // VOICEVOX; AivisSpeech is 10101, COEIROINK is 50032
   speakerId: 3,
@@ -49,10 +50,14 @@ let queue = []; // items: { text, side }
 let currentAudio = null;
 let playing = false;
 
-chrome.storage.sync.get(DEFAULTS, (s) => { settings = { ...DEFAULTS, ...s }; });
+chrome.storage.sync.get(DEFAULTS, (s) => {
+  settings = { ...DEFAULTS, ...s };
+  applyEnabled();
+});
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'sync') return;
   for (const [k, v] of Object.entries(changes)) settings[k] = v.newValue;
+  if ('enabled' in changes) applyEnabled();
 });
 
 function isUserBubble(bubble) {
@@ -176,11 +181,48 @@ styleEl.textContent = `
 }
 .yomuse-playing { animation: yomuse-pulse 1.6s ease-in-out infinite; }
 .yomuse-playing .yomuse-btn { animation: yomuse-btn-pulse 1.6s ease-in-out infinite; opacity: 1; }
+body.yomuse-off .yomuse-btn { display: none !important; }
+#yomuse-toggle {
+  position: fixed; right: 16px; bottom: 16px; z-index: 2147483000;
+  width: 42px; height: 42px; border-radius: 999px;
+  border: 1px solid rgba(0,0,0,.18); background: rgba(255,255,255,.9);
+  box-shadow: 0 2px 10px rgba(0,0,0,.18); cursor: pointer;
+  font-size: 19px; line-height: 1; opacity: .8; transition: opacity .15s;
+}
+#yomuse-toggle:hover { opacity: 1; }
+#yomuse-toggle.yomuse-toggle-off { opacity: .45; filter: grayscale(1); }
+#yomuse-toggle.yomuse-toggle-off:hover { opacity: .8; }
 @media (prefers-reduced-motion: reduce) {
   .yomuse-playing { animation: none; box-shadow: 0 0 0 2px rgba(214, 90, 170, .6); }
   .yomuse-playing .yomuse-btn { animation: none; }
 }`;
 document.head.appendChild(styleEl);
+
+// Master on/off toggle, floating in the page so reading can be silenced
+// (or resumed) with one click without opening the popup. The same
+// `enabled` setting is mirrored by the switch at the top of the popup;
+// storage.onChanged keeps every open tab in sync. Turning OFF stops any
+// current playback, suppresses auto-read, and hides the bubble buttons.
+const toggleBtn = document.createElement('button');
+toggleBtn.type = 'button';
+toggleBtn.id = 'yomuse-toggle';
+toggleBtn.addEventListener('click', () => {
+  settings.enabled = settings.enabled === false;
+  chrome.storage.sync.set({ enabled: settings.enabled });
+  applyEnabled();
+});
+document.body.appendChild(toggleBtn);
+
+function applyEnabled() {
+  const on = settings.enabled !== false;
+  document.body.classList.toggle('yomuse-off', !on);
+  toggleBtn.textContent = on ? '🔊' : '🔇';
+  toggleBtn.classList.toggle('yomuse-toggle-off', !on);
+  toggleBtn.title = chrome.i18n.getMessage(on ? 'toggleTitleOn' : 'toggleTitleOff') || 'YoMuse';
+  toggleBtn.setAttribute('aria-pressed', String(on));
+  if (!on) stopAll();
+}
+applyEnabled();
 
 // The bubble currently being read shows ⏹ on its button (clicking it stops,
 // like every YoMuse button does while playing); all others show 🔊.
@@ -312,11 +354,15 @@ function scan(root, initial) {
         // bubble that was never armed is loaded history (e.g. scrolling up),
         // not a new reply.
         bubble.dataset.yomuseArmed = 'true';
-      } else if (settings.autoRead && bubble.dataset.yomuseArmed && !bubble.dataset.yomuseRead) {
-        speakBubble(bubble, side);
+      } else if (bubble.dataset.yomuseArmed && !bubble.dataset.yomuseRead) {
+        // While the master switch is OFF, mark it read instead of speaking,
+        // so turning back ON never dumps a backlog of missed replies.
+        if (settings.enabled === false) bubble.dataset.yomuseRead = 'true';
+        else if (settings.autoRead) speakBubble(bubble, side);
       }
-    } else if (settings.userAutoRead && !bubble.dataset.yomuseRead) {
-      speakBubble(bubble, side);
+    } else if (!bubble.dataset.yomuseRead) {
+      if (settings.enabled === false) bubble.dataset.yomuseRead = 'true';
+      else if (settings.userAutoRead) speakBubble(bubble, side);
     }
   });
 }
@@ -336,8 +382,9 @@ const observer = new MutationObserver((mutations) => {
       const bubble = m.target.closest?.('.hatch-chat-groupable-bubble');
       if (bubble) {
         attachButton(bubble, sideOf(bubble));
-        if (isStreamingDone(bubble) && settings.autoRead && !bubble.dataset.yomuseRead) {
-          speakBubble(bubble, 'agent');
+        if (isStreamingDone(bubble) && !bubble.dataset.yomuseRead) {
+          if (settings.enabled === false) bubble.dataset.yomuseRead = 'true';
+          else if (settings.autoRead) speakBubble(bubble, 'agent');
         }
       }
       continue;
