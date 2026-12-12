@@ -38,13 +38,15 @@
     <option value="openai" data-i18n="engineTypeOpenAI">OpenAI互換API</option>
   </select>
   <div class="apiFields">
+    <label for="enginePreset" data-i18n="enginePreset">エンジンプリセット</label>
+    <select id="enginePreset">
+      <option value="http://127.0.0.1:50021">VOICEVOX (50021)</option>
+      <option value="http://127.0.0.1:10101">AivisSpeech (10101)</option>
+      <option value="http://127.0.0.1:50032">COEIROINK (50032)</option>
+      <option value="" data-i18n="enginePresetCustom">カスタム（下のURLを直接編集）</option>
+    </select>
     <label for="engine" data-i18n="engineUrl">エンジン（URL）</label>
-    <input type="text" id="engine" list="enginePresets" placeholder="http://127.0.0.1:50021">
-    <datalist id="enginePresets">
-      <option value="http://127.0.0.1:50021">VOICEVOX</option>
-      <option value="http://127.0.0.1:10101">AivisSpeech</option>
-      <option value="http://127.0.0.1:50032">COEIROINK</option>
-    </datalist>
+    <input type="text" id="engine" placeholder="http://127.0.0.1:50021">
     <label for="speaker" data-i18n="speaker">話者</label>
     <select id="speaker"><option value="3">3</option></select>
   </div>
@@ -78,8 +80,15 @@
     <option value="openai" data-i18n="engineTypeOpenAI">OpenAI互換API</option>
   </select>
   <div class="apiFields">
+    <label for="userEnginePreset" data-i18n="enginePreset">エンジンプリセット</label>
+    <select id="userEnginePreset">
+      <option value="http://127.0.0.1:50021">VOICEVOX (50021)</option>
+      <option value="http://127.0.0.1:10101">AivisSpeech (10101)</option>
+      <option value="http://127.0.0.1:50032">COEIROINK (50032)</option>
+      <option value="" data-i18n="enginePresetCustom">カスタム（下のURLを直接編集）</option>
+    </select>
     <label for="userEngine" data-i18n="engineUrl">エンジン（URL）</label>
-    <input type="text" id="userEngine" list="enginePresets" placeholder="http://127.0.0.1:50021">
+    <input type="text" id="userEngine" placeholder="http://127.0.0.1:50021">
     <label for="userSpeaker" data-i18n="speaker">話者</label>
     <select id="userSpeaker"><option value="3">3</option></select>
   </div>

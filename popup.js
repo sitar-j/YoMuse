@@ -34,11 +34,11 @@ const DEFAULTS = {
 // Element ids and storage keys per side (Muse side first, then J's side).
 const SIDES = [
   {
-    el: { type: 'engineType', url: 'engine', speaker: 'speaker', web: 'webVoice', oaiUrl: 'oaiUrl', oaiModel: 'oaiModel', oaiVoice: 'oaiVoice', oaiKey: 'oaiKey', speed: 'speed', speedVal: 'speedVal', volume: 'volume', volumeVal: 'volumeVal', pause: 'pause', pauseVal: 'pauseVal', auto: 'autoRead' },
+    el: { type: 'engineType', preset: 'enginePreset', url: 'engine', speaker: 'speaker', web: 'webVoice', oaiUrl: 'oaiUrl', oaiModel: 'oaiModel', oaiVoice: 'oaiVoice', oaiKey: 'oaiKey', speed: 'speed', speedVal: 'speedVal', volume: 'volume', volumeVal: 'volumeVal', pause: 'pause', pauseVal: 'pauseVal', auto: 'autoRead' },
     key: { type: 'engineType', url: 'engineUrl', speaker: 'speakerId', web: 'webVoice', oaiUrl: 'openaiUrl', oaiModel: 'openaiModel', oaiVoice: 'openaiVoice', oaiKey: 'openaiKey', speed: 'speed', volume: 'volume', pause: 'pause', auto: 'autoRead' },
   },
   {
-    el: { type: 'userEngineType', url: 'userEngine', speaker: 'userSpeaker', web: 'userWebVoice', oaiUrl: 'userOaiUrl', oaiModel: 'userOaiModel', oaiVoice: 'userOaiVoice', oaiKey: 'userOaiKey', speed: 'userSpeed', speedVal: 'userSpeedVal', volume: 'userVolume', volumeVal: 'userVolumeVal', pause: 'userPause', pauseVal: 'userPauseVal', auto: 'userAutoRead' },
+    el: { type: 'userEngineType', preset: 'userEnginePreset', url: 'userEngine', speaker: 'userSpeaker', web: 'userWebVoice', oaiUrl: 'userOaiUrl', oaiModel: 'userOaiModel', oaiVoice: 'userOaiVoice', oaiKey: 'userOaiKey', speed: 'userSpeed', speedVal: 'userSpeedVal', volume: 'userVolume', volumeVal: 'userVolumeVal', pause: 'userPause', pauseVal: 'userPauseVal', auto: 'userAutoRead' },
     key: { type: 'userEngineType', url: 'userEngineUrl', speaker: 'userSpeakerId', web: 'userWebVoice', oaiUrl: 'userOpenaiUrl', oaiModel: 'userOpenaiModel', oaiVoice: 'userOpenaiVoice', oaiKey: 'userOpenaiKey', speed: 'userSpeed', volume: 'userVolume', pause: 'userPause', auto: 'userAutoRead' },
   },
 ];
@@ -118,6 +118,17 @@ function bindRange(id, valId, key, format) {
   });
 }
 
+// The preset dropdown mirrors the URL field: a preset URL selects that
+// preset, anything else selects "custom" (empty value). A plain <select>
+// is used instead of a datalist because Chromium's datalist only offers
+// candidates matching the current input text, which made switching
+// engines from the dropdown effectively impossible once a URL was set.
+function syncPreset(side, url) {
+  const sel = $(side.el.preset);
+  const match = [...sel.options].some((o) => o.value && o.value === url);
+  sel.value = match ? url : '';
+}
+
 // Show the fields for the side's engine type and refresh its voice list.
 async function applyType(side, s) {
   const idx = SIDES.indexOf(side);
@@ -136,6 +147,7 @@ async function init() {
   for (const side of SIDES) {
     $(side.el.type).value = s[side.key.type] || 'api';
     $(side.el.url).value = s[side.key.url];
+    syncPreset(side, s[side.key.url]);
     $(side.el.oaiUrl).value = s[side.key.oaiUrl];
     $(side.el.oaiModel).value = s[side.key.oaiModel];
     $(side.el.oaiVoice).value = s[side.key.oaiVoice];
@@ -176,9 +188,19 @@ for (const side of SIDES) {
       chrome.storage.sync.set({ [side.key[f]]: e.target.value.trim() });
     });
   }
+  $(side.el.preset).addEventListener('change', async (e) => {
+    const url = e.target.value;
+    if (!url) return; // "custom": leave the URL field for manual editing
+    $(side.el.url).value = url;
+    await chrome.storage.sync.set({ [side.key.url]: url });
+    await ensureEnginePermission(url);
+    await loadSpeakers(side.el.speaker, url, DEFAULTS[side.key.speaker]);
+    setStatus(msg('statusEngineSwitched'));
+  });
   $(side.el.url).addEventListener('change', async (e) => {
     const url = e.target.value.trim();
     if (!url) return;
+    syncPreset(side, url);
     await chrome.storage.sync.set({ [side.key.url]: url });
     await ensureEnginePermission(url);
     await loadSpeakers(side.el.speaker, url, DEFAULTS[side.key.speaker]);
