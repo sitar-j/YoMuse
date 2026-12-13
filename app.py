@@ -1727,7 +1727,7 @@ class SettingsDialog(QDialog):
             if emotion not in ("neutral", "thinking"):
                 enable = QCheckBox()
                 enable.setChecked(
-                    self.cfg.get("emotion_enabled", {}).get(emotion, True))
+                    self.cfg.get("emotion_enabled", {}).get(emotion, emotion in core.EMOTIONS))
                 enable.setToolTip(tr("この感情を有効にする"))
                 enable.toggled.connect(
                     lambda checked, em=emotion:

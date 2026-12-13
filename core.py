@@ -29,7 +29,7 @@ ALL_EMOTIONS = EMOTIONS + EXTRA_EMOTIONS
 def enabled_emotions(cfg):
     base = EMOTIONS + (EXTRA_EMOTIONS if cfg.get("extra_enabled") else [])
     flags = cfg.get("emotion_enabled", {})
-    return [e for e in base if e == "neutral" or flags.get(e, True)]
+    return [e for e in base if e == "neutral" or flags.get(e, e in EMOTIONS)]
 STATES = ["idle", "thinking", "speaking"]
 # Optional state-image slots (not emotions): image/thinking/ is shown
 # only while Muse is thinking, falling back to the current face.
