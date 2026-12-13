@@ -416,12 +416,44 @@ class LinesEditor(QDialog):
                 if j >= 1:
                     item.setTextAlignment(Qt.AlignCenter)
                 self.table.setItem(i, j, item)
+            for col, options, current in [
+                    (1, core.CATEGORIES, line["category"]),
+                    (3, core.SCENES, line["scene"])]:
+                combo = QComboBox()
+                combo.addItems(options)
+                combo.setCurrentText(current)
+                combo.setEnabled(not line["locked"])
+                combo.currentTextChanged.connect(
+                    lambda value, r=i, c=col: self._combo_changed(r, c, value))
+                self.table.setCellWidget(i, col, combo)
+            emotions = core.EMOTIONS + (core.EXTRA_EMOTIONS
+                                        if self.cfg.get("extra_enabled") else [])
+            combo = QComboBox()
+            for e in emotions:
+                combo.addItem(emotion_label(e), e)
+            combo.setCurrentIndex(max(0, emotions.index(line["emotion"])
+                                      if line["emotion"] in emotions else 0))
+            combo.setEnabled(not line["locked"])
+            combo.currentIndexChanged.connect(
+                lambda _idx, r=i, c=combo: self._combo_changed(
+                    r, 2, c.currentData()))
+            self.table.setCellWidget(i, 2, combo)
             if line["locked"]:
                 continue
             delete_btn = QPushButton("×")
             delete_btn.clicked.connect(
                 lambda _=False, r=i: self._delete_row(r))
             self.table.setCellWidget(i, 6, delete_btn)
+
+    def _combo_changed(self, row, col, value):
+        if not (0 <= row < len(self.store.lines)):
+            return
+        line = self.store.lines[row]
+        if line["locked"]:
+            return
+        key = {1: "category", 2: "emotion", 3: "scene"}[col]
+        line[key] = value
+        self.store.save()
 
     def _delete_row(self, row):
         if 0 <= row < len(self.store.lines):
@@ -452,7 +484,11 @@ class LinesEditor(QDialog):
         if col == 0 and not line["locked"] and item.text().strip():
             line["text"] = item.text().strip()
         elif col == 4:
-            line["locked"] = item.checkState() == Qt.Checked
+            if item.checkState() == Qt.Checked:
+                line["locked"] = True
+                self.refresh()
+            else:
+                item.setCheckState(Qt.Checked)
         elif col == 5:
             line["enabled"] = item.checkState() == Qt.Checked
         else:
