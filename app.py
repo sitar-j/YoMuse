@@ -409,6 +409,8 @@ class LinesEditor(QDialog):
                     item.setText("")
                 elif j != 0 or line["locked"]:
                     item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                if j >= 1:
+                    item.setTextAlignment(Qt.AlignCenter)
                 self.table.setItem(i, j, item)
 
     def _cell_changed(self, item):
