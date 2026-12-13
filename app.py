@@ -417,21 +417,21 @@ class LinesEditor(QDialog):
                 if j >= 1:
                     item.setTextAlignment(Qt.AlignCenter)
                 self.table.setItem(i, j, item)
-            for col, key in [(4, "locked"), (5, "enabled")]:
-                check = QCheckBox()
-                check.setChecked(bool(line[key]))
-                holder = QWidget()
-                holder_layout = QHBoxLayout(holder)
-                holder_layout.setContentsMargins(0, 0, 0, 0)
-                holder_layout.setAlignment(Qt.AlignCenter)
-                holder_layout.addWidget(check)
-                if key == "locked":
-                    check.toggled.connect(
-                        lambda on, r=i, c=check: self._lock_checked(r, c, on))
-                else:
-                    check.toggled.connect(
-                        lambda on, r=i: self._enabled_checked(r, on))
-                self.table.setCellWidget(i, col, holder)
+            lock_btn = QPushButton("🔒" if line["locked"] else "🔓")
+            lock_btn.setFlat(True)
+            lock_btn.clicked.connect(
+                lambda _=False, r=i: self._lock_clicked(r))
+            self.table.setCellWidget(i, 4, lock_btn)
+            check = QCheckBox()
+            check.setChecked(bool(line["enabled"]))
+            holder = QWidget()
+            holder_layout = QHBoxLayout(holder)
+            holder_layout.setContentsMargins(0, 0, 0, 0)
+            holder_layout.setAlignment(Qt.AlignCenter)
+            holder_layout.addWidget(check)
+            check.toggled.connect(
+                lambda on, r=i: self._enabled_checked(r, on))
+            self.table.setCellWidget(i, 5, holder)
             for col, options, current in [
                     (1, core.CATEGORIES, line["category"]),
                     (3, core.SCENES, line["scene"])]:
@@ -461,17 +461,13 @@ class LinesEditor(QDialog):
                 lambda _=False, r=i: self._delete_row(r))
             self.table.setCellWidget(i, 6, delete_btn)
 
-    def _lock_checked(self, row, check, on):
+    def _lock_clicked(self, row):
         if not (0 <= row < len(self.store.lines)):
             return
         line = self.store.lines[row]
-        if on:
+        if not line["locked"]:
             line["locked"] = True
             self.store.save(); self.refresh()
-        else:
-            check.blockSignals(True)
-            check.setChecked(True)
-            check.blockSignals(False)
 
     def _enabled_checked(self, row, on):
         if 0 <= row < len(self.store.lines):
