@@ -378,7 +378,7 @@ class LinesEditor(QDialog):
         self.table.itemChanged.connect(self._cell_changed)
         layout.addWidget(self.table)
         row = QHBoxLayout()
-        for label, fn in [(tr("追加"), self.add_line), (tr("編集"), self.edit_line),
+        for label, fn in [(tr("追加"), self.add_line),
                           (tr("削除"), self.delete_line),
                           (tr("ロック切替"), self.toggle_lock),
                           (tr("貼り付けインポート"), self.paste_import),
