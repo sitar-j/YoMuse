@@ -379,7 +379,7 @@ class LinesEditor(QDialog):
         layout.addWidget(self.table)
         plus = QPushButton("+")
         plus.setFixedWidth(48)
-        plus.clicked.connect(self.add_line)
+        plus.clicked.connect(self.add_blank_line)
         layout.addWidget(plus)
         row = QHBoxLayout()
         for label, fn in [
@@ -572,6 +572,16 @@ class LinesEditor(QDialog):
                 "scene": scene.currentText(),
                 "locked": locked.isChecked(),
                 "enabled": enabled.isChecked()}
+
+    def add_blank_line(self):
+        self.store.lines.append({
+            "id": core.line_id(""), "text": "", "category": "base",
+            "emotion": "neutral", "scene": "any",
+            "locked": False, "enabled": True})
+        self.refresh()
+        row = len(self.store.lines) - 1
+        self.table.setCurrentCell(row, 0)
+        self.table.editItem(self.table.item(row, 0))
 
     def add_line(self):
         data = self._edit_dialog()
