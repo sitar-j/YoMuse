@@ -380,7 +380,7 @@ class LinesEditor(QDialog):
         row = QHBoxLayout()
         for label, fn in [(tr("追加"), self.add_line),
                           (tr("削除"), self.delete_line),
-                          (tr("ロック切替"), self.toggle_lock),
+                          (tr("ロック解除"), self.toggle_lock),
                           (tr("貼り付けインポート"), self.paste_import),
                           (tr("ファイルインポート"), self.file_import),
                           (tr("エクスポート"), self.export_lines),
@@ -512,7 +512,7 @@ class LinesEditor(QDialog):
     def toggle_lock(self):
         line = self._selected()
         if line:
-            self.store.set_locked(line["id"], not line["locked"])
+            self.store.set_locked(line["id"], False)
             self.store.save(); self.refresh()
 
     def _do_import(self, raw_lines):
