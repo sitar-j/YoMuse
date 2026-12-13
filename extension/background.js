@@ -108,6 +108,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true; // async response
   }
+  if (msg?.type === 'app-fetch') {
+    fetch(msg.url, msg.options || {})
+      .then(async (r) => sendResponse({ ok: r.ok, status: r.status,
+        text: await r.text() }))
+      .catch((e) => sendResponse({ ok: false, error: String(e) }));
+    return true;
+  }
   if (msg?.type === 'speakers') {
     fetchSpeakers(msg.engineUrl)
       .then((speakers) => sendResponse({ ok: true, speakers }))

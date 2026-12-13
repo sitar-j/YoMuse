@@ -155,9 +155,21 @@ function extensionSideToApp(side) {
   };
 }
 
+function appFetch(url, options) {
+  return new Promise((resolve, reject) => {
+    chrome.runtime.sendMessage({ type: 'app-fetch', url, options }, (res) => {
+      if (chrome.runtime.lastError || !res || res.error) {
+        reject(new Error(res?.error || 'app-fetch failed')); return;
+      }
+      resolve({ ok: res.ok, status: res.status,
+        json: async () => JSON.parse(res.text),
+        text: async () => res.text });
+    });
+  });
+}
 async function syncSettingsFromApp() {
   try {
-    const res = await fetch(appBaseUrl() + '/extension-settings');
+    const res = await appFetch(appBaseUrl() + '/extension-settings');
     if (!res.ok) return;
     const data = await res.json();
     const voice = data.voice || {};
@@ -180,7 +192,7 @@ async function reportVoiceSettingsToApp() {
   const now = Date.now() / 1000;
   settings.voiceUpdatedAt = now;
   try {
-    await fetch(appBaseUrl() + '/extension-settings', {
+    await appFetch(appBaseUrl() + '/extension-settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ voice: {
@@ -634,7 +646,7 @@ let emotionDictionary = null;
 let currentEmotion = null; // {emotion, intensity, at}
 async function fetchEmotionDictionary() {
   try {
-    const res = await fetch(appBaseUrl() + '/dictionary');
+    const res = await appFetch(appBaseUrl() + '/dictionary');
     if (!res.ok) return;
     const data = await res.json();
     emotionDictionary = data.emotions || data;
@@ -687,7 +699,7 @@ function pushAvatarState() {
       && now - lastAvatarSent < 5000) return;
   lastAvatarState = st; lastAvatarSent = now; lastAvatarChatId = chatId;
   try {
-    fetch(settings.avatarUrl || 'http://127.0.0.1:8931/state', {
+    appFetch(settings.avatarUrl || 'http://127.0.0.1:8931/state', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -740,7 +752,7 @@ function forwardLinesMarker(bubble) {
   try { data = JSON.parse(json); } catch { return; }
   if (!Array.isArray(data.lines)) return;
   forwardedLines.add(json);
-  fetch('http://127.0.0.1:8931/lines', {
+  appFetch('http://127.0.0.1:8931/lines', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ version: 1, lines: data.lines, source_hash: hashText(json) }),
