@@ -144,7 +144,7 @@ def make_handler(hub, dictionary_path=None):
                     return
                 report = None
                 if hub.lines_listener:
-                    report = hub.lines_listener(raw)
+                    report = hub.lines_listener(raw, payload.get("source_hash"))
                 hub.last_lines_at = time.time()
                 hub.last_lines_report = report
                 self._send(200, {"ok": True, "report": report})

@@ -524,6 +524,9 @@ function scan(root, initial) {
   (root || document).querySelectorAll('.hatch-chat-groupable-bubble').forEach((bubble) => {
     const side = sideOf(bubble);
     attachButton(bubble, side);
+    if (side === 'agent' && isStreamingDone(bubble)) {
+      forwardLinesMarker(bubble);
+    }
     if (initial) {
       // Everything already on the page at load is history, on BOTH sides:
       // mark it read so auto-read never starts playing the backlog.
@@ -720,6 +723,11 @@ scan(document, true);
 // ---- YoMuse Home one-liner trigger sync ----
 // A completed agent message starting with the marker carries JSON
 // lines; forward only that JSON to the local app. Best effort.
+function hashText(text) {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
+  return h.toString(16);
+}
 function forwardLinesMarker(bubble) {
   const text = bubble.innerText || '';
   if (!text.includes('[[YOMUSE-HOME-LINES v1]]')) return;
@@ -735,6 +743,6 @@ function forwardLinesMarker(bubble) {
   fetch('http://127.0.0.1:8931/lines', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ version: 1, lines: data.lines }),
+    body: JSON.stringify({ version: 1, lines: data.lines, source_hash: hashText(json) }),
   }).catch(() => { forwardedLines.delete(json); });
 }

@@ -3980,8 +3980,8 @@ def main(argv=None):
     bridge = HubBridge()
     hub.listeners.append(bridge.snapshot.emit)
 
-    def _import_lines(raw):
-        report = store.import_lines(raw, "merge")
+    def _import_lines(raw, source_hash=None):
+        report = store.import_lines(raw, "merge", source_hash)
         store.save()
         bridge.lines_received.emit(report)
         return report

@@ -298,11 +298,13 @@ class LinesStore:
                              {"version": 1, "lines": []})
         self.lines = [l for l in (normalize_line(x, extra_enabled)
                                   for x in data.get("lines", [])) if l]
+        self.seen_hashes = list(data.get("seen_hashes", []))
         self._bag = []
         self._last_id = None
 
     def save(self):
-        save_json(self.path, {"version": 1, "lines": self.lines})
+        save_json(self.path, {"version": 1, "lines": self.lines,
+                              "seen_hashes": self.seen_hashes[-200:]})
 
     def _reset_bag(self):
         self._bag = []
@@ -349,7 +351,13 @@ class LinesStore:
                 return True
         return False
 
-    def import_lines(self, raw_list, mode="merge"):
+    def import_lines(self, raw_list, mode="merge", source_hash=None):
+        if source_hash:
+            if source_hash in self.seen_hashes:
+                return {"added": 0, "skipped_duplicate": len(raw_list),
+                        "skipped_locked": 0, "removed": 0, "invalid": 0,
+                        "already_seen": True}
+            self.seen_hashes.append(source_hash)
         """Import with lock protection. Returns report dict."""
         incoming = [l for l in (normalize_line(x, self.extra_enabled)
                                 for x in raw_list) if l]
