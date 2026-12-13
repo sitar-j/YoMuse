@@ -4,9 +4,7 @@
 
 **Download:** [GitHub Releases](https://github.com/sitar-j/YoMuse/releases) — `YoMuse-Win.zip` / `YoMuse-Linux.zip`
 
-<img src="screenshot-ja.png" width="480" alt="YoMuse Home (Japanese)">
-
-<img src="screenshot-en.png" width="480" alt="YoMuse Home (English)">
+<p><img src="screenshot-ja.png" width="360" alt="YoMuse Home (Japanese)"> <img src="screenshot-en.png" width="300" alt="YoMuse Home (English)"></p>
 
 ## Installation（インストール）
 
