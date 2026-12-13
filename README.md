@@ -76,3 +76,43 @@ Muse側／自分側の音声設定タブ、主要言語UI、このソフトウ�
 
 制作者: sitarj と lucy
 Muse と、その開発チームへの感謝と敬意を込めて。
+
+---
+
+# YoMuse 1.00 (English)
+
+YoMuse consists of a browser extension that reads Muse chats aloud
+and **YoMuse Home**, an avatar gadget.
+
+- **YoMuse extension** — separate voices for the Muse side and your side
+  (VOICEVOX / AivisSpeech / COEIROINK / browser voices / OpenAI-compatible
+  API). With a local engine, text never leaves your PC. Only state and
+  emotion labels are sent to YoMuse Home; chat text is not.
+- **YoMuse Home gadget** — avatar window reacting to thinking, speaking,
+  and emotions (5 standard + 22 extra), one-liners, weather, settings UI,
+  and a simultaneous-launch helper for voice engines.
+- UI languages: Japanese, English, Korean, Simplified/Traditional Chinese,
+  French, Spanish, German, Portuguese, Italian.
+
+## Run
+
+```bash
+pip install -r requirements.txt
+python app.py            # normal start (opens the chat window too)
+python app.py --no-chat  # without the chat window
+python app.py --wizard   # rerun the setup wizard
+```
+
+On Windows, `YoMuse.exe` from the release zip works without Python.
+Put the exe next to the `extension/` folder and `dictionary.default.json`.
+
+## Extension only
+
+Load the `extension/` folder from your browser's extensions page
+("Load unpacked"). Read-aloud works without the gadget.
+
+Supported browsers: Chromium-based (Brave / Chrome / Edge).
+Firefox is not supported yet; it is planned soon!
+
+Created by sitarj & lucy.
+With gratitude and respect to Muse and its development team.
