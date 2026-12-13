@@ -3373,8 +3373,7 @@ class AvatarWindow(QMainWindow):
                     getattr(self, "_face_path", None) not in existing:
                 self._face_emotion = slot
                 self._face_path = random.choice(existing)
-                self.face_canvas.set_image(
-                    self._face_path, instant=(slot == "thinking"))
+                self.face_canvas.set_image(self._face_path, instant=True)
             return
         icon = app_icon_path(self.cfg)
         if icon:
@@ -3564,7 +3563,7 @@ class AvatarWindow(QMainWindow):
             time.strftime("%Y.%m.%d", now)
             + "  " + locale.dayName(now.tm_wday + 1, QLocale.LongFormat))
         if self.state == "thinking" and \
-                time.time() - getattr(self, "_state_since", 0) > 60:
+                time.time() - getattr(self, "_state_since", 0) > 30:
             self.state = "idle"
             self._update_status()
             self._refresh_face()
