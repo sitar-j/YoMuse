@@ -543,6 +543,7 @@ function scan(root, initial) {
       } else if (bubble.dataset.yomuseArmed && !bubble.dataset.yomuseRead) {
         clearThinkingLatch();
         analyzeBubbleEmotion(bubble);
+        forwardLinesMarker(bubble);
         // While the master switch is OFF, mark it read instead of speaking,
         // so turning back ON never dumps a backlog of missed replies.
         if (settings.enabled === false) bubble.dataset.yomuseRead = 'true';
@@ -579,6 +580,7 @@ const observer = new MutationObserver((mutations) => {
         if (isStreamingDone(bubble) && !bubble.dataset.yomuseRead) {
           clearThinkingLatch();
           analyzeBubbleEmotion(bubble);
+          forwardLinesMarker(bubble);
           if (settings.enabled === false) bubble.dataset.yomuseRead = 'true';
           else if (settings.autoRead) speakBubble(bubble, 'agent');
         }
@@ -712,3 +714,27 @@ new MutationObserver(() => {
 });
 
 scan(document, true);
+
+
+// ---- YoMuse Home one-liner trigger sync ----
+// A completed agent message starting with the marker carries JSON
+// lines; forward only that JSON to the local app. Best effort.
+const forwardedLines = new Set();
+function forwardLinesMarker(bubble) {
+  const text = bubbleText(bubble);
+  if (!text.includes('[[YOMUSE-HOME-LINES v1]]')) return;
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return;
+  const json = text.slice(start, end + 1);
+  if (forwardedLines.has(json)) return;
+  let data;
+  try { data = JSON.parse(json); } catch { return; }
+  if (!Array.isArray(data.lines)) return;
+  forwardedLines.add(json);
+  fetch('http://127.0.0.1:8931/lines', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ version: 1, lines: data.lines }),
+  }).catch(() => { forwardedLines.delete(json); });
+}
