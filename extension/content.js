@@ -519,6 +519,7 @@ function clearThinkingLatch() {
   }
 }
 
+const forwardedLines = new Set();
 function scan(root, initial) {
   (root || document).querySelectorAll('.hatch-chat-groupable-bubble').forEach((bubble) => {
     const side = sideOf(bubble);
@@ -722,7 +723,6 @@ scan(document, true);
 // ---- YoMuse Home one-liner trigger sync ----
 // A completed agent message starting with the marker carries JSON
 // lines; forward only that JSON to the local app. Best effort.
-const forwardedLines = new Set();
 function forwardLinesMarker(bubble) {
   const text = bubble.innerText || '';
   if (!text.includes('[[YOMUSE-HOME-LINES v1]]')) return;
