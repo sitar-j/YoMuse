@@ -3516,7 +3516,7 @@ class AvatarWindow(QMainWindow):
         if not line:
             self.line_label.setText(tr("（ひとことが未登録です）"))
             return
-        text = line["text"].replace("{name}", self.cfg["avatar_name"])
+        text = tr(line["text"]).replace("{name}", self.cfg["avatar_name"])
         self.line_label.setText(text)
         self._speak_line(text)
         # Hitokoto drives the face while idle; during conversation the

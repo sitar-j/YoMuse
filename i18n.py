@@ -770,3 +770,17 @@ for _lang, _label in {
 }.items():
     TRANSLATIONS.setdefault(_lang, {})[
         'Muse と、その開発チームへの感謝と敬意を込めて。'] = _label
+
+# Default one-liner tips (translated at display time).
+TRANSLATIONS.setdefault('en', {}).update({
+    '感情設定で【考え中】に画像を登録すると、投稿後の画像が変わるよ':
+        'Register a "thinking" image in emotion settings and the face changes after you post.',
+    '感情ボタンを右クリックすると、チャットごとの基本の顔を決められるよ':
+        'Right-click an emotion button to set the base face for each chat.',
+    'ひとことは設定から編集できるよ。残したい言葉はロックしてね':
+        'One-liners can be edited in settings. Lock the ones you want to keep.',
+    'Extra感情は設定で有効化できるよ。使う感情だけチェックしてね':
+        'Extra emotions can be enabled in settings. Check only the ones you use.',
+    'アバター画像は image フォルダに感情ごとに置いてもいいよ':
+        'Avatar images can also be placed in the image folder, per emotion.',
+})
