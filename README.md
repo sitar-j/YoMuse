@@ -1,12 +1,14 @@
-<img width="802" height="666" alt="screenshot-en" src="https://github.com/user-attachments/assets/93ae5f27-2ac8-45df-900f-012134e14214" />
-<img width="789" height="973" alt="screenshot-ja" src="https://github.com/user-attachments/assets/2a37da83-59ed-42b1-be37-cffb4f610d70" />
 # YoMuse
 
 - A browser extension that reads Muse chats aloud, plus YoMuse Home, an avatar gadget（Museのチャットを読み上げるブラウザ拡張と、アバターの住処であるガジェット YoMuse Home）
 
 **Download:** [GitHub Releases](https://github.com/sitar-j/YoMuse/releases) — `YoMuse-Win.zip` / `YoMuse-Linux.zip`
 
-### Installation（インストール）
+#<img src="screenshot-ja.png" width="480" alt="YoMuse Home (Japanese)">
+
+<img src="screenshot-en.png" width="480" alt="YoMuse Home (English)">
+
+## Installation（インストール）
 
 - Extract the zip; a `yomuse/` folder appears（zipを解凍すると `yomuse/` フォルダが出ます）
 - Windows: run `yomuse/YoMuse.exe` — no Python needed（Python不要）
