@@ -36,6 +36,11 @@
 
 - Read-aloud works without the gadget（ガジェット無しでも読み上げは使えます）
 
+#### Avatar packs（アバターパック）
+
+- A folder (or zip extracted) containing `avatar-pack.json` and emotion images can be imported in bulk from Settings → Emotions & Images（`avatar-pack.json` と感情画像を含むフォルダを、設定→感情と画像からまとめて取り込めます）
+- Format: `{"images": {"neutral": ["neutral.png"], "joy": ["joy.png"]}}` — keys are emotion names, values are image file names relative to the json（キーは感情名、値はjsonからの相対パス）
+
 ### Tips（ヒント）
 
 - Put your avatar images in `image/<emotion>/` folders, or register them in Settings（アバター画像は `image/<感情>/` フォルダへ置くか、設定画面で登録してください）
@@ -55,4 +60,4 @@
 ### Author（作者）
 
 - sitarj & lucy
-- With gratitude and respect to Muse and its development team.（Museと、その開発チームへの感謝と敬意を込めて）
+- With gratitude and respect to Muse and its development team.（Museと、その開発チームへの感謝と敬意を込めて。）
