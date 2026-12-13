@@ -457,8 +457,9 @@ class LinesEditor(QDialog):
             if line["locked"]:
                 continue
             delete_btn = QPushButton("×")
-            delete_btn.clicked.connect(
-                lambda _=False, r=i: self._delete_row(r))
+            delete_btn.setFocusPolicy(Qt.NoFocus)
+            delete_btn.pressed.connect(
+                lambda r=i: self._delete_row(r))
             self.table.setCellWidget(i, 6, delete_btn)
 
     def _lock_clicked(self, row):
