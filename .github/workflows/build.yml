@@ -17,7 +17,7 @@ jobs:
       - run: pip install PySide6 pyinstaller pillow
       - name: Prepare icon
         shell: bash
-        run: python -c "from PIL import Image,ImageDraw; im=Image.new('RGBA',(256,256),(0,0,0,0)); d=ImageDraw.Draw(im); d.ellipse([8,8,248,248],fill=(139,92,246,255)); im.save('icon.png')"
+        run: cp extension/icons/icon128.png icon.png
       - name: Build (Windows)
         if: runner.os == 'Windows'
         run: >
