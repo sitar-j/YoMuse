@@ -1,100 +1,58 @@
-# YoMuse 1.00
+# YoMuse
 
-**ダウンロード / Download:** [GitHub Releases](https://github.com/sitar-j/YoMuse/releases) （`YoMuse-Win.zip` / `YoMuse-Linux.zip`、解凍すると `yomuse/` フォルダが出ます）
+- A browser extension that reads Muse chats aloud, plus YoMuse Home, an avatar gadget（Museのチャットを読み上げるブラウザ拡張と、アバターの住処であるガジェット YoMuse Home）
 
-YoMuse は、Muse のチャットを読み上げるブラウザ拡張と、
-アバターの住処であるガジェット **YoMuse Home** で構成されます。
+**Download:** [GitHub Releases](https://github.com/sitar-j/YoMuse/releases) — `YoMuse-Win.zip` / `YoMuse-Linux.zip`
 
-- ブラウザ拡張 **YoMuse** — Muse 側／自分側で別の声を設定して読み上げ、
-  状態と感情ラベルだけを YoMuse Home へ送ります。本文は送りません。
-- ガジェット **YoMuse Home** — アバター窓、ひとこと、設定UI、
-  状態サーバ、同時起動ランチャーを担います。
-- UI言語: 日本語／英語／韓国語／簡体字中国語／繁体字中国語／
-  フランス語／スペイン語／ドイツ語／ポルトガル語／イタリア語
-  （システム設定または個別選択）
+### Installation（インストール）
 
+- Extract the zip; a `yomuse/` folder appears（zipを解凍すると `yomuse/` フォルダが出ます）
+- Windows: run `yomuse/YoMuse.exe` — no Python needed（Python不要）
+- Linux: run `yomuse/YoMuse` — `chmod +x YoMuse` if needed（必要なら実行権限を付けてください）
+- Follow the setup wizard（初期設定ウィザードに従ってください）
+- Load the `extension/` folder from your browser's extensions page, "Load unpacked"（ブラウザの拡張機能ページから「パッケージ化されていない拡張機能を読み込む」で `extension/` フォルダを選んでください）
+- Supported browsers: Chromium-based (Brave / Chrome / Edge). Firefox is not supported yet; it is planned soon!（対応ブラウザはChromium系。Firefoxは現在未対応です。近いうちに開発・実装する予定です！）
 
-## 動かし方
+### Usage（使い方）
 
-Windows: `YoMuse-Win.zip` を解凍し、`yomuse/YoMuse.exe` を実行（Python不要）。
-Linux: `YoMuse-Linux.zip` を解凍し、`yomuse/YoMuse` を実行（必要なら `chmod +x YoMuse`）。
+#### Read-aloud（読み上げ）
 
+- Separate voices for the Muse side and your side（Muse側／自分側で別の声を設定できます）
+- Engines: VOICEVOX / AivisSpeech / COEIROINK / browser voices / OpenAI-compatible API
+- With a local engine, text never leaves your PC（ローカルエンジンならテキストはPC外に出ません）
+- Posting stops the current read-aloud (configurable)（投稿すると読み上げを止めます。設定で変更可）
 
-- 設定は初回起動後に `config.json` へ保存されます（アプリと同じフォルダ）。
-- ひとことは `lines.json`（無ければ `lines.default.json` から初期化）。
-- 感情辞書は `dictionary.json`（無ければ `dictionary.default.json`）を
-  `GET http://127.0.0.1:8931/dictionary` で YoMuse 拡張へ配布します。
-- アイコンは、登録済みの標準画像があればそれを使い、無ければ
-  YoMuse の汎用アイコンを使います。
+#### YoMuse Home gadget（ガジェット）
 
-## YoMuse 連携プロトコル（localhost のみ）
+- Avatar window reacting to thinking, speaking, and emotions（思考中・発話中・感情に反応するアバター窓）
+- 5 standard emotions + 22 extra emotions, opt-in（標準5感情＋Extra22感情、Extraは任意で有効化）
+- Emotion analysis runs inside the extension; only emotion labels reach the gadget（感情解析は拡張内で行い、ガジェットへは感情ラベルだけ送ります。本文は送りません）
+- One-liners with manual editing, locking, JSON import, and weather（ひとこと：手動編集、ロック、JSONインポート、天気連携）
+- Simultaneous-launch helper for voice engines（音声エンジン等の同時起動）
+- Chat restart resuming the last open chat（最後に開いていたチャットを再開するチャット再起動）
+- UI languages: Japanese, English, Korean, Simplified/Traditional Chinese, French, Spanish, German, Portuguese, Italian（UI言語10種）
 
-- `POST /state` — `{state, emotion, intensity, source, chat_id}`
-  state は idle/thinking/speaking。感情解析は拡張内で行い、
-  本文はブラウザの外に出ません（ラベルだけが届きます）。
-- `POST /lines` — `{version, lines:[{text, emotion, scene}]}`。
-  トリガー自動連携の受け口（ベストエフォート）。ロック済み文面は保護されます。
-- `GET /state` / `GET /dictionary` / `GET /health`
-- `GET /extension-settings` / `POST /extension-settings` —
-  Muse側／自分側の音声設定を拡張と双方向同期します（最後の変更が勝ちます）。
+#### Extension only（拡張だけ使う場合）
 
-## 1.00 の範囲
+- Read-aloud works without the gadget（ガジェット無しでも読み上げは使えます）
 
-入っている: アバター窓＋レイアウト4種、状態連動、任意の思考中画像、アニメーションGIF/WebP、標準5感情＋Extra感情、
-画像登録、チャット別ベース感情、ひとこと編集＋ロック＋インポート/エクスポート、
-同時起動アプリ登録、チャット窓自動起動と位置の記憶、
-定義文/変更/停止/ダウンロード用プロンプト生成、トレイ常駐、
-呼吸（既定）／Ken Burns／なしの動き、複数選択の切替エフェクト、
-ダーク／ライト／システム設定テーマ、表示項目と大きさの簡易設定、
-Muse側／自分側の音声設定タブ、主要言語UI、このソフトウェアについて。
+### Tips（ヒント）
 
-次のバージョン候補: Firefox対応、フォント・色・グラデーション・固定文字・
-ドラッグによるレイアウト直接編集。
+- Put your avatar images in `image/<emotion>/` folders, or register them in Settings（アバター画像は `image/<感情>/` フォルダへ置くか、設定画面で登録してください）
+- A blank browser field auto-detects Brave, Chrome, or Edge（ブラウザ欄が空欄の場合は Brave／Chrome／Edge を自動検出します）
+- Voice settings sync both ways between the gadget and the extension popup（音声設定はガジェットと拡張ポップアップで双方向に同期します）
 
+### Known Issues（既知の問題）
 
-対応ブラウザは Chromium 系（Brave / Chrome / Edge）です。Firefoxは現在未対応です。近いうちに開発・実装する予定です！ブラウザ欄が空欄の場合は Brave／Chrome／Edge を自動検出します。
+- Read-aloud may occasionally end mid-sentence; cause under investigation（読み上げが途中で終わることがあります。原因調査中）
+- One-liner auto-sync is best-effort and not guaranteed（ひとこと自動連携は100%を保証しません）
 
-## ブラウザ拡張だけ使う場合
+### License（ライセンス）
 
-`extension/` フォルダを、ブラウザの拡張機能ページから
-「パッケージ化されていない拡張機能を読み込む」で指定してください。
-ガジェット無しでも読み上げは動作します。
+- MIT License - See the LICENSE file for details.（詳細はLICENSEファイルを参照）
+- Ken Burns / transition effects are based on [Cinematic Slideshow](https://github.com/sitar-j/Cinematic_Slideshow).
 
-## クレジット
+### Author（作者）
 
-制作者: sitarj と lucy
-Muse と、その開発チームへの感謝と敬意を込めて。
-
----
-
-# YoMuse 1.00 (English)
-
-YoMuse consists of a browser extension that reads Muse chats aloud
-and **YoMuse Home**, an avatar gadget.
-
-- **YoMuse extension** — separate voices for the Muse side and your side
-  (VOICEVOX / AivisSpeech / COEIROINK / browser voices / OpenAI-compatible
-  API). With a local engine, text never leaves your PC. Only state and
-  emotion labels are sent to YoMuse Home; chat text is not.
-- **YoMuse Home gadget** — avatar window reacting to thinking, speaking,
-  and emotions (5 standard + 22 extra), one-liners, weather, settings UI,
-  and a simultaneous-launch helper for voice engines.
-- UI languages: Japanese, English, Korean, Simplified/Traditional Chinese,
-  French, Spanish, German, Portuguese, Italian.
-
-## Run
-
-Windows: extract `YoMuse-Win.zip` and run `yomuse/YoMuse.exe` (no Python needed).
-Linux: extract `YoMuse-Linux.zip` and run `yomuse/YoMuse` (`chmod +x YoMuse` if needed).
-
-
-## Extension only
-
-Load the `extension/` folder from your browser's extensions page
-("Load unpacked"). Read-aloud works without the gadget.
-
-Supported browsers: Chromium-based (Brave / Chrome / Edge).
-Firefox is not supported yet; it is planned soon!
-
-Created by sitarj & lucy.
-With gratitude and respect to Muse and its development team.
+- sitarj & lucy
+- With gratitude and respect to Muse and its development team.（Museと、その開発チームへの感謝と敬意を込めて。）
