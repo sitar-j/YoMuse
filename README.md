@@ -1,3 +1,5 @@
+<img width="802" height="666" alt="screenshot-en" src="https://github.com/user-attachments/assets/93ae5f27-2ac8-45df-900f-012134e14214" />
+<img width="789" height="973" alt="screenshot-ja" src="https://github.com/user-attachments/assets/2a37da83-59ed-42b1-be37-cffb4f610d70" />
 # YoMuse
 
 - A browser extension that reads Muse chats aloud, plus YoMuse Home, an avatar gadget（Museのチャットを読み上げるブラウザ拡張と、アバターの住処であるガジェット YoMuse Home）
