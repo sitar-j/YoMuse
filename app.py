@@ -3521,7 +3521,7 @@ class AvatarWindow(QMainWindow):
         self._speak_line(text)
         # Hitokoto drives the face while idle; during conversation the
         # chat-detected emotion wins.
-        if line["emotion"] != "neutral" and self.state == "idle":
+        if line["emotion"] != "neutral" and self.state != "speaking":
             self.emotion_until = time.time() + 20
             self._set_emotion(line["emotion"])
 
