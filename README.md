@@ -55,4 +55,4 @@
 ### Author（作者）
 
 - sitarj & lucy
-- With gratitude and respect to Muse and its development team.（Museと、その開発チームへの感謝と敬意を込めて。）
+- With gratitude and respect to Muse and its development team.（Museと、その開発チームへの感謝と敬意を込めて）
