@@ -1,8 +1,8 @@
 @echo off
 rem Build YoMuse.exe with PyInstaller (run inside the venv).
-pip install pyinstaller
+pip install pyinstaller pillow
 pyinstaller --noconfirm --onefile --windowed --name YoMuse ^
-  --icon icon.png ^
+  --icon icon.ico --noupx ^
   --add-data "dictionary.default.json;." ^
   --add-data "lines.default.json;." ^
   --add-data "icon.png;." ^
