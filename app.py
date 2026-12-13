@@ -640,6 +640,7 @@ class ImageEditDialog(QDialog):
             name.setAlignment(Qt.AlignCenter)
             cell_layout.addWidget(thumb)
             cell_layout.addWidget(name)
+            delete_btn.raise_()
             self.grid.addWidget(cell, i // 4, i % 4)
 
     def _add_paths(self, paths):
