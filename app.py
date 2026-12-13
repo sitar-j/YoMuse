@@ -3570,7 +3570,7 @@ class AvatarWindow(QMainWindow):
             time.strftime("%Y.%m.%d", now)
             + "  " + locale.dayName(now.tm_wday + 1, QLocale.LongFormat))
         if self.state == "thinking" and \
-                time.time() - getattr(self, "_state_since", 0) > 30:
+                time.time() - getattr(self, "_state_since", 0) > 10:
             self.state = "idle"
             self._update_status()
             self._refresh_face()
