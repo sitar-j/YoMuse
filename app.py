@@ -409,16 +409,10 @@ class LinesEditor(QDialog):
         for i, line in enumerate(self.store.lines):
             values = [line["text"], line["category"],
                       emotion_label(line["emotion"]),
-                      line["scene"],
-                      "🔒" if line["locked"] else "",
-                      "✓" if line["enabled"] else ""]
+                      line["scene"], "", ""]
             for j, v in enumerate(values):
                 item = QTableWidgetItem(v)
-                if j in (4, 5):
-                    item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
-                    item.setCheckState(Qt.Checked if v else Qt.Unchecked)
-                    item.setText("")
-                elif j != 0 or line["locked"]:
+                if j != 0 or line["locked"]:
                     item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                 if j >= 1:
                     item.setTextAlignment(Qt.AlignCenter)
