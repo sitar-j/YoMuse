@@ -495,7 +495,7 @@ class LinesEditor(QDialog):
                 return
             answer = QMessageBox.question(
                 self, tr("削除確認"),
-                tr("「{text}」を削除しますか？", text=line["text"]))
+                tr("「{line_text}」を削除しますか？", line_text=line["text"]))
             if answer != QMessageBox.Yes:
                 return
             self.store.delete(line["id"])
@@ -604,11 +604,11 @@ class LinesEditor(QDialog):
             QMessageBox.information(self, tr("ロック中"),
                                     tr("ロックされた文面は削除できません。"))
             return
-        if QMessageBox.question(self, tr("削除"), tr("「{text}」を削除しますか？", text=line["text"])) \
+        if QMessageBox.question(self, tr("削除"), tr("「{line_text}」を削除しますか？", line_text=line["text"])) \
                 == QMessageBox.Yes:
             answer = QMessageBox.question(
                 self, tr("削除確認"),
-                tr("「{text}」を削除しますか？", text=line["text"]))
+                tr("「{line_text}」を削除しますか？", line_text=line["text"]))
             if answer != QMessageBox.Yes:
                 return
             self.store.delete(line["id"])
