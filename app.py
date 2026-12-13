@@ -634,11 +634,8 @@ class ImageEditDialog(QDialog):
             delete_btn.setStyleSheet(
                 "QPushButton { background:rgba(0,0,0,160); color:white;"
                 " border-radius:12px; font-weight:bold; }")
-            delete_btn.hide()
             delete_btn.clicked.connect(
                 lambda _=False, p=path: self._delete_one(p))
-            cell.enterEvent = lambda _e, b=delete_btn: b.show()
-            cell.leaveEvent = lambda _e, b=delete_btn: b.hide()
             name = QLabel(Path(path).name)
             name.setAlignment(Qt.AlignCenter)
             cell_layout.addWidget(thumb)
