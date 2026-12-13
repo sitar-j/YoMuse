@@ -1,6 +1,6 @@
 # YoMuse 1.00
 
-**ダウンロード / Download:** [GitHub Releases](https://github.com/sitar-j/YoMuse/releases) （Windows版exe入りzip / Windows zip with exe）
+**ダウンロード / Download:** [GitHub Releases](https://github.com/sitar-j/YoMuse/releases) （`YoMuse-Win.zip` / `YoMuse-Linux.zip`、解凍すると `yomuse/` フォルダが出ます）
 
 YoMuse は、Muse のチャットを読み上げるブラウザ拡張と、
 アバターの住処であるガジェット **YoMuse Home** で構成されます。
@@ -16,8 +16,8 @@ YoMuse は、Muse のチャットを読み上げるブラウザ拡張と、
 
 ## 動かし方
 
-Windows: リリースzipの `YoMuse.exe` を実行（Python不要）。
-`extension/` フォルダと `dictionary.default.json` を同じ場所に置いてください。
+Windows: `YoMuse-Win.zip` を解凍し、`yomuse/YoMuse.exe` を実行（Python不要）。
+Linux: `YoMuse-Linux.zip` を解凍し、`yomuse/YoMuse` を実行（必要なら `chmod +x YoMuse`）。
 
 Linux / ソースから:
 
@@ -103,8 +103,8 @@ and **YoMuse Home**, an avatar gadget.
 
 ## Run
 
-Windows: run `YoMuse.exe` from the release zip (no Python needed).
-Put the exe next to the `extension/` folder and `dictionary.default.json`.
+Windows: extract `YoMuse-Win.zip` and run `yomuse/YoMuse.exe` (no Python needed).
+Linux: extract `YoMuse-Linux.zip` and run `yomuse/YoMuse` (`chmod +x YoMuse` if needed).
 
 Linux / from source:
 
