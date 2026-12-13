@@ -2174,6 +2174,15 @@ class SetupWizard(QDialog):
         self._build_pages(0)
 
     def _move(self, delta):
+        try:
+            self._move_inner(delta)
+        except Exception as exc:
+            import traceback
+            QMessageBox.critical(
+                self, tr("エラー"),
+                f"{exc}\n\n{traceback.format_exc()[-1500:]}")
+
+    def _move_inner(self, delta):
         current = self.stack.currentIndex()
         self._capture_state()
         if delta > 0:
