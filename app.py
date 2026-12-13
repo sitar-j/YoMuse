@@ -378,12 +378,13 @@ class LinesEditor(QDialog):
         self.table.itemChanged.connect(self._cell_changed)
         layout.addWidget(self.table)
         row = QHBoxLayout()
-        for label, fn in [(tr("追加"), self.add_line), (tr("適用"), self.apply_lines),
+        for label, fn in [(tr("追加"), self.add_line),
                           (tr("削除"), self.delete_line),
                           (tr("ロック解除"), self.toggle_lock),
                           (tr("貼り付けインポート"), self.paste_import),
                           (tr("ファイルインポート"), self.file_import),
                           (tr("エクスポート"), self.export_lines),
+                          (tr("適用"), self.apply_lines),
                           (tr("閉じる"), self.accept)]:
             btn = QPushButton(label)
             btn.clicked.connect(fn)
