@@ -524,9 +524,6 @@ function scan(root, initial) {
   (root || document).querySelectorAll('.hatch-chat-groupable-bubble').forEach((bubble) => {
     const side = sideOf(bubble);
     attachButton(bubble, side);
-    if (side === 'agent' && isStreamingDone(bubble)) {
-      forwardLinesMarker(bubble);
-    }
     if (initial) {
       // Everything already on the page at load is history, on BOTH sides:
       // mark it read so auto-read never starts playing the backlog.
