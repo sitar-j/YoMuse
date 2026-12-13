@@ -368,12 +368,12 @@ class LinesEditor(QDialog):
         self.setWindowTitle(tr("ひとこと編集"))
         self.resize(980, 560)
         layout = QVBoxLayout(self)
-        self.table = QTableWidget(0, 6)
+        self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(
-            [tr("本文"), tr("カテゴリ"), tr("感情"), "scene", tr("ロック"), tr("有効")])
+            [tr("本文"), tr("カテゴリ"), tr("感情"), "scene", tr("ロック"), tr("有効"), ""])
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.Stretch)
-        for col, width in [(1, 90), (2, 90), (3, 90), (4, 48), (5, 48)]:
+        for col, width in [(1, 90), (2, 90), (3, 90), (4, 48), (5, 48), (6, 40)]:
             self.table.setColumnWidth(col, width)
         self.table.itemChanged.connect(self._cell_changed)
         layout.addWidget(self.table)
@@ -383,7 +383,6 @@ class LinesEditor(QDialog):
         layout.addWidget(plus)
         row = QHBoxLayout()
         for label, fn in [
-                          (tr("削除"), self.delete_line),
                           (tr("ロック解除"), self.toggle_lock),
                           (tr("貼り付けインポート"), self.paste_import),
                           (tr("ファイルインポート"), self.file_import),
@@ -417,6 +416,20 @@ class LinesEditor(QDialog):
                 if j >= 1:
                     item.setTextAlignment(Qt.AlignCenter)
                 self.table.setItem(i, j, item)
+            delete_btn = QPushButton("×")
+            delete_btn.clicked.connect(
+                lambda _=False, r=i: self._delete_row(r))
+            self.table.setCellWidget(i, 6, delete_btn)
+
+    def _delete_row(self, row):
+        if 0 <= row < len(self.store.lines):
+            line = self.store.lines[row]
+            if line["locked"]:
+                QMessageBox.information(self, tr("ロック中"),
+                                        tr("先にロックを解除してください。"))
+                return
+            self.store.delete(line["id"])
+            self.store.save(); self.refresh()
 
     def apply_lines(self):
         self.store.save()
