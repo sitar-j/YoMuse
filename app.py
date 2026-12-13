@@ -3569,11 +3569,6 @@ class AvatarWindow(QMainWindow):
         self.date_label.setText(
             time.strftime("%Y.%m.%d", now)
             + "  " + locale.dayName(now.tm_wday + 1, QLocale.LongFormat))
-        if self.state == "thinking" and \
-                time.time() - getattr(self, "_state_since", 0) > 10:
-            self.state = "idle"
-            self._update_status()
-            self._refresh_face()
         if time.time() >= self.emotion_until and self.state == "idle":
             self._set_emotion(self.base_emotion())
 

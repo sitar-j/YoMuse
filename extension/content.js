@@ -506,7 +506,7 @@ function attachButton(bubble, side) {
 let thinkingLatchUntil = 0;
 // History bubbles load asynchronously after page load / chat switch;
 // ignore "new bubble" latching during that window.
-let latchSuppressUntil = Date.now() + 6000;
+let latchSuppressUntil = Date.now() + 15000;
 function latchThinking() {
   if (Date.now() < latchSuppressUntil) return;
   thinkingLatchUntil = Date.now() + 180000;
@@ -674,7 +674,7 @@ function pushAvatarState() {
   const now = Date.now();
   const chatId = currentChatId();
   if (lastAvatarChatId && chatId !== lastAvatarChatId) {
-    latchSuppressUntil = Date.now() + 6000;
+    latchSuppressUntil = Date.now() + 15000;
     thinkingLatchUntil = 0;
   }
   if (st === lastAvatarState && chatId === lastAvatarChatId
