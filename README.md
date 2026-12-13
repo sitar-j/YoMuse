@@ -38,20 +38,9 @@ Linux: `YoMuse-Linux.zip` を解凍し、`yomuse/YoMuse` を実行（必要な�
 - `GET /extension-settings` / `POST /extension-settings` —
   Muse側／自分側の音声設定を拡張と双方向同期します（最後の変更が勝ちます）。
 
-## exe 化（Windows）/ Linux 配布
-
-PyInstaller はクロスビルドできないため OS ごとに固めます
-（GitHub Actions のマトリクスビルド想定）。
-
-```bash
-pip install pyinstaller
-pyinstaller --noconfirm --windowed --name YoMuseHome app.py
-# lines.default.json / dictionary.default.json / icon.png / extension/ を同梱すること
-```
-
 ## 1.00 の範囲
 
-入っている: アバター窓＋レイアウト6種、状態連動、任意の思考中画像、アニメーションGIF/WebP、標準5感情＋Extra感情、
+入っている: アバター窓＋レイアウト4種、状態連動、任意の思考中画像、アニメーションGIF/WebP、標準5感情＋Extra感情、
 画像登録、チャット別ベース感情、ひとこと編集＋ロック＋インポート/エクスポート、
 同時起動アプリ登録、チャット窓自動起動と位置の記憶、
 定義文/変更/停止/ダウンロード用プロンプト生成、トレイ常駐、
