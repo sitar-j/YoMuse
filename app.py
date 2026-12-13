@@ -1761,7 +1761,7 @@ class SettingsDialog(QDialog):
     def _toggle_emotion_enabled(self, emotion, checked):
         self.cfg.setdefault("emotion_enabled", {})[emotion] = checked
         core.save_json(CONFIG_PATH, self.cfg)
-        if self.main is not None and hasattr(self.main, "refresh_from_settings"):
+        if getattr(self, "main", None) is not None and hasattr(self.main, "refresh_from_settings"):
             self.main.refresh_from_settings()
 
     def _edit_images(self, emotion):
@@ -1977,7 +1977,7 @@ class SettingsDialog(QDialog):
         i18n.set_language(self.cfg.get("language", "system"),
                           QLocale.system().name())
         apply_app_theme(self.cfg)
-        if self.main is not None and hasattr(self.main, "refresh_from_settings"):
+        if getattr(self, "main", None) is not None and hasattr(self.main, "refresh_from_settings"):
             self.main.refresh_from_settings()
         if close:
             self.accept()
@@ -2819,7 +2819,7 @@ class SetupWizard(QDialog):
         core.save_json(CONFIG_PATH, self.cfg)
         i18n.set_language(self.cfg["language"], QLocale.system().name())
         apply_app_theme(self.cfg)
-        if self.main is not None and hasattr(self.main, "refresh_from_settings"):
+        if getattr(self, "main", None) is not None and hasattr(self.main, "refresh_from_settings"):
             self.main.refresh_from_settings()
         if close:
             self.accept()
