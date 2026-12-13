@@ -40,6 +40,7 @@ jobs:
         run: |
           mkdir -p pkg/yomuse
           cp -r dist/YoMuse* extension dictionary.default.json lines.default.json README.md INSTALL.md LICENSE pkg/yomuse/
+          python -c "from PIL import Image; Image.open('icon.png').convert('RGBA').save('pkg/yomuse/icon.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
           mkdir -p pkg/yomuse/extension/icons
           python - <<'PY'
           from PIL import Image, ImageDraw
