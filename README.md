@@ -48,6 +48,7 @@
 - Put your avatar images in `image/<emotion>/` folders, or register them in Settings（アバター画像は `image/<感情>/` フォルダへ置くか、設定画面で登録してください）
 - A blank browser field auto-detects Brave, Chrome, or Edge（ブラウザ欄が空欄の場合は Brave／Chrome／Edge を自動検出します）
 - Voice settings sync both ways between the gadget and the extension popup（音声設定はガジェットと拡張ポップアップで双方向に同期します）
+- By toggling the speaker icon within one message box, you can have one messages read aloud using the configured speech engine. However, since the system prioritizes Muse’s own responses from the moment a message is sent until the response is complete, any overlapping speech will be skipped.（ひとこと枠内のスピーカーアイコン押下の切替で、設定された音声エンジンでひとことメッセージを読み上げますが、チャットの投稿からMuseの応答完了まではそちらの音声読み上げが優先されるため、読み上げが被るとスキップします。）
 
 ### Known Issues（既知の問題）
 
