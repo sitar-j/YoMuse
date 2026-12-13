@@ -455,6 +455,7 @@ class LinesEditor(QDialog):
                     r, 2, c.currentData()))
             self.table.setCellWidget(i, 2, combo)
             if line["locked"]:
+                self.table.removeCellWidget(i, 6)
                 continue
             delete_btn = QPushButton("×")
             delete_btn.setFocusPolicy(Qt.NoFocus)
