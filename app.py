@@ -378,7 +378,7 @@ class LinesEditor(QDialog):
         self.table.itemChanged.connect(self._cell_changed)
         layout.addWidget(self.table)
         row = QHBoxLayout()
-        for label, fn in [(tr("追加"), self.add_line),
+        for label, fn in [(tr("追加"), self.add_line), (tr("適用"), self.apply_lines),
                           (tr("削除"), self.delete_line),
                           (tr("ロック解除"), self.toggle_lock),
                           (tr("貼り付けインポート"), self.paste_import),
@@ -412,6 +412,12 @@ class LinesEditor(QDialog):
                 if j >= 1:
                     item.setTextAlignment(Qt.AlignCenter)
                 self.table.setItem(i, j, item)
+
+    def apply_lines(self):
+        self.store.save()
+        parent = self.parent()
+        if parent is not None and hasattr(parent, "next_line"):
+            parent.next_line()
 
     def _cell_changed(self, item):
         row, col = item.row(), item.column()
