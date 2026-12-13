@@ -3528,9 +3528,10 @@ class AvatarWindow(QMainWindow):
                 core.load_json(HERE / "dictionary.default.json", {}))
             detected, _ = core.score_emotions(text, dictionary)
             emotion = detected or "neutral"
-        if emotion != "neutral" and self.state != "speaking":
+        if self.state != "speaking":
             self.emotion_until = time.time() + 20
-            self._set_emotion(emotion)
+            self._set_emotion(
+                emotion if emotion != "neutral" else self.base_emotion())
 
     def _on_lines(self, report):
         # import itself happens in the server thread; here we only
