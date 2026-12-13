@@ -53,8 +53,10 @@ jobs:
               d.ellipse([1, 1, size-2, size-2], fill=(139, 92, 246, 255))
               im.save(f'pkg/yomuse/extension/icons/icon{size}.png')
           PY
-          cd pkg && python -m zipfile -c ../yomuse-${{ runner.os }}.zip yomuse
+      - name: Artifact name
+        shell: bash
+        run: echo "ARTIFACT=YoMuse-$( [ '${{ runner.os }}' = Windows ] && echo Win || echo Linux )" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
-          name: YoMuse-${{ runner.os }}
-          path: yomuse-${{ runner.os }}.zip
+          name: ${{ env.ARTIFACT }}
+          path: pkg/yomuse/
