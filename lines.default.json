@@ -1,7 +1,35 @@
-{"version": 1, "lines": [
-  {"text": "感情設定で【考え中】に画像を登録すると、投稿後の画像が変わるよ", "emotion": "neutral", "scene": "any"},
-  {"text": "感情ボタンを右クリックすると、チャットごとの基本の顔を決められるよ", "emotion": "neutral", "scene": "any"},
-  {"text": "ひとことは設定から編集できるよ。残したい言葉はロックしてね", "emotion": "neutral", "scene": "any"},
-  {"text": "Extra感情は設定で有効化できるよ。使う感情だけチェックしてね", "emotion": "neutral", "scene": "any"},
-  {"text": "アバター画像は image フォルダに感情ごとに置いてもいいよ", "emotion": "neutral", "scene": "any"}
-]}
+{
+  "version": 1,
+  "lines": [
+    {
+      "text": "感情設定で【考え中】に画像を登録すると、投稿後の画像が変わるよ",
+      "emotion": "neutral",
+      "scene": "any",
+      "locked": true
+    },
+    {
+      "text": "感情ボタンを右クリックすると、チャットごとの基本の顔を決められるよ",
+      "emotion": "neutral",
+      "scene": "any",
+      "locked": true
+    },
+    {
+      "text": "ひとことは設定から編集できるよ。残したい言葉はロックしてね",
+      "emotion": "neutral",
+      "scene": "any",
+      "locked": true
+    },
+    {
+      "text": "Extra感情は設定で有効化できるよ。使う感情だけチェックしてね",
+      "emotion": "neutral",
+      "scene": "any",
+      "locked": true
+    },
+    {
+      "text": "アバター画像は image フォルダに感情ごとに置いてもいいよ",
+      "emotion": "neutral",
+      "scene": "any",
+      "locked": true
+    }
+  ]
+}
