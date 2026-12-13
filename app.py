@@ -1724,6 +1724,15 @@ class SettingsDialog(QDialog):
         for emotion in self._emotions() + core.STATE_IMAGE_STATES:
             row = QHBoxLayout()
             paths = core.emotion_image_paths(self.cfg, emotion)
+            if emotion not in ("neutral", "thinking"):
+                enable = QCheckBox()
+                enable.setChecked(
+                    self.cfg.get("emotion_enabled", {}).get(emotion, True))
+                enable.setToolTip(tr("この感情を有効にする"))
+                enable.toggled.connect(
+                    lambda checked, em=emotion:
+                    self._toggle_emotion_enabled(em, checked))
+                row.addWidget(enable)
             label = QLabel(f"{image_slot_label(emotion)} ({emotion})")
             label.setMinimumWidth(150)
             row.addWidget(label)
@@ -1748,6 +1757,12 @@ class SettingsDialog(QDialog):
             row.addWidget(edit)
             self.image_rows.addLayout(row)
         self.image_rows.addStretch(1)
+
+    def _toggle_emotion_enabled(self, emotion, checked):
+        self.cfg.setdefault("emotion_enabled", {})[emotion] = checked
+        core.save_json(CONFIG_PATH, self.cfg)
+        if self.main is not None and hasattr(self.main, "refresh_from_settings"):
+            self.main.refresh_from_settings()
 
     def _edit_images(self, emotion):
         ImageEditDialog(self.cfg, emotion, self).exec()
