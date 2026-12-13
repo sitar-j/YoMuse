@@ -416,6 +416,8 @@ class LinesEditor(QDialog):
                 if j >= 1:
                     item.setTextAlignment(Qt.AlignCenter)
                 self.table.setItem(i, j, item)
+            if line["locked"]:
+                continue
             delete_btn = QPushButton("×")
             delete_btn.clicked.connect(
                 lambda _=False, r=i: self._delete_row(r))
