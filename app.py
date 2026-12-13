@@ -377,8 +377,12 @@ class LinesEditor(QDialog):
             self.table.setColumnWidth(col, width)
         self.table.itemChanged.connect(self._cell_changed)
         layout.addWidget(self.table)
+        plus = QPushButton("+")
+        plus.setFixedWidth(48)
+        plus.clicked.connect(self.add_line)
+        layout.addWidget(plus)
         row = QHBoxLayout()
-        for label, fn in [(tr("追加"), self.add_line),
+        for label, fn in [
                           (tr("削除"), self.delete_line),
                           (tr("ロック解除"), self.toggle_lock),
                           (tr("貼り付けインポート"), self.paste_import),
