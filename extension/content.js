@@ -684,7 +684,7 @@ function pushAvatarState() {
     thinkingLatchUntil = 0;
   }
   if (st === lastAvatarState && chatId === lastAvatarChatId
-      && now - lastAvatarSent < 30000) return;
+      && now - lastAvatarSent < 5000) return;
   lastAvatarState = st; lastAvatarSent = now; lastAvatarChatId = chatId;
   try {
     fetch(settings.avatarUrl || 'http://127.0.0.1:8931/state', {
