@@ -424,8 +424,12 @@ def score_emotions(text, dictionary):
     dictionary: {emotion: {keyword: weight}} or {emotion: [keywords]}
     Returns (emotion, intensity 0..1) or (None, 0.0).
     """
+    if isinstance(dictionary, dict) and "emotions" in dictionary:
+        dictionary = dictionary["emotions"]
     scores = {}
     for emotion, words in dictionary.items():
+        if not isinstance(words, (dict, list)):
+            continue
         if isinstance(words, list):
             words = {w: 1.0 for w in words}
         total = 0.0
