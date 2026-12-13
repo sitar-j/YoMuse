@@ -135,7 +135,33 @@ def theme_palette(cfg):
     }
 
 
+def ensure_indicator_icons():
+    check = HERE / "indicator-check.png"
+    dot = HERE / "indicator-dot.png"
+    if check.exists() and dot.exists():
+        return
+    from PySide6.QtGui import QImage, QPainter, QPen
+    img = QImage(36, 36, QImage.Format_ARGB32)
+    img.fill(Qt.transparent)
+    painter = QPainter(img)
+    pen = QPen(QColor("#ffffff")); pen.setWidth(6)
+    pen.setCapStyle(Qt.RoundCap); pen.setJoinStyle(Qt.RoundJoin)
+    painter.setPen(pen)
+    painter.drawLine(7, 19, 15, 27)
+    painter.drawLine(15, 27, 30, 9)
+    painter.end()
+    img.save(str(check))
+    img2 = QImage(36, 36, QImage.Format_ARGB32)
+    img2.fill(Qt.transparent)
+    painter = QPainter(img2)
+    painter.setBrush(QColor("#ffffff")); painter.setPen(Qt.NoPen)
+    painter.drawEllipse(10, 10, 16, 16)
+    painter.end()
+    img2.save(str(dot))
+
+
 def app_stylesheet(cfg):
+    ensure_indicator_icons()
     c = theme_palette(cfg)
     check_icon = (HERE / "indicator-check.png").as_posix()
     dot_icon = (HERE / "indicator-dot.png").as_posix()
@@ -2749,7 +2775,7 @@ class SetupWizard(QDialog):
         layout.addStretch(1)
         return w
 
-    def _finish(self):
+    def _finish(self, close=True):
         self._capture_state()
         if not self._validate_voice_page():
             self.stack.setCurrentIndex(8)
