@@ -2175,6 +2175,11 @@ class SetupWizard(QDialog):
 
     def _move(self, delta):
         try:
+            with open(HERE / "wizard-debug.log", "a", encoding="utf-8") as f:
+                f.write(f"move delta={delta} index={self.stack.currentIndex()} pages={len(self.pages)}\n")
+        except Exception:
+            pass
+        try:
             self._move_inner(delta)
         except Exception as exc:
             import traceback
