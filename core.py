@@ -602,7 +602,8 @@ Rules:
 - emotion must be one of: {_emotion_id_list(cfg.get('extra_enabled', False))}
 - scene must be one of: any / morning / daytime / evening / night / weekend.
 - Do not include personal information (names, addresses, schedule details). It will be shown on screen.
-- Avoid repeating the previous lines."""
+- Avoid repeating the previous lines.
+- Post directly as a chat message. Do not create a file, attachment, download link, or document; the app can only read the chat text."""
     return f"""これは YoMuse Home（アバター表示アプリ）連携用のチャットです。
 アバター「{cfg['avatar_name']}」のひとことメッセージを定期的に作って投稿してください。
 
@@ -626,7 +627,8 @@ Rules:
 - emotion は次のいずれか: {_emotion_id_list(cfg.get('extra_enabled', False))}
 - scene は any / morning / daytime / evening / night / weekend のいずれか。
 - 個人情報（名前・住所・予定の詳細など）は入れないでください。画面に表示されます。
-- 前回と同じ文面の繰り返しは避けてください。"""
+- 前回と同じ文面の繰り返しは避けてください。
+- 投稿はこのチャットへの直接の文章投稿として出してください。ファイル・添付・ダウンロードリンク・ドキュメントとして作成しないでください。アプリ側はチャット本文しか拾えません。"""
 
 
 def change_prompt(cfg):
