@@ -35,7 +35,25 @@ jobs:
           --add-data "lines.default.json:."
           --add-data "icon.png:."
           app.py
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p pkg/yomuse
+          cp -r dist/YoMuse* extension dictionary.default.json lines.default.json README.md INSTALL.md LICENSE pkg/yomuse/
+          mkdir -p pkg/yomuse/extension/icons
+          python - <<'PY'
+          from PIL import Image, ImageDraw
+          import os
+          for size in (16, 32, 48, 128):
+              if os.path.exists(f'pkg/yomuse/extension/icons/icon{size}.png'):
+                  continue
+              im = Image.new('RGBA', (size, size), (0, 0, 0, 0))
+              d = ImageDraw.Draw(im)
+              d.ellipse([1, 1, size-2, size-2], fill=(139, 92, 246, 255))
+              im.save(f'pkg/yomuse/extension/icons/icon{size}.png')
+          PY
+          cd pkg && python -m zipfile -c ../yomuse-${{ runner.os }}.zip yomuse
       - uses: actions/upload-artifact@v4
         with:
           name: YoMuse-${{ runner.os }}
-          path: dist/YoMuse*
+          path: yomuse-${{ runner.os }}.zip
