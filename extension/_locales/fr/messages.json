@@ -1,0 +1,138 @@
+{
+  "appDescription": {
+    "message": "Non officiel : lit à voix haute les réponses de Muse et vos propres messages avec une voix différente pour chaque côté — via un moteur TTS local compatible VOICEVOX (VOICEVOX / AivisSpeech / COEIROINK), les voix Web Speech intégrées au navigateur, ou une API compatible OpenAI. Avec un moteur local, le texte n'est envoyé qu'à votre moteur local.",
+    "description": "Extension description"
+  },
+  "autoReadAgent": {
+    "message": "Lire automatiquement les réponses terminées"
+  },
+  "autoReadUser": {
+    "message": "Lire aussi mes messages automatiquement (uniquement ceux envoyés après le chargement de la page)"
+  },
+  "btnTitleAgent": {
+    "message": "YoMuse : lire cette réponse"
+  },
+  "btnTitleUser": {
+    "message": "YoMuse : lire ce message"
+  },
+  "cmdStopDesc": {
+    "message": "YoMuse : arrêter la lecture"
+  },
+  "enginePreset": {
+    "message": "Préréglage du moteur"
+  },
+  "enginePresetCustom": {
+    "message": "Personnalisé (modifier l'URL ci-dessous)"
+  },
+  "engineType": {
+    "message": "Type de moteur"
+  },
+  "engineTypeApi": {
+    "message": "Moteur compatible VOICEVOX (local)"
+  },
+  "engineTypeOpenAI": {
+    "message": "API compatible OpenAI"
+  },
+  "engineTypeWeb": {
+    "message": "Voix intégrée du navigateur (Web Speech)"
+  },
+  "engineUrl": {
+    "message": "Moteur (URL)"
+  },
+  "masterToggle": {
+    "message": "Lecture à voix haute"
+  },
+  "note": {
+    "message": "Extension personnelle non officielle. Avec un moteur compatible VOICEVOX, le texte n'est envoyé qu'à votre moteur vocal local. Si vous pointez l'API compatible OpenAI vers un serveur cloud (par ex. api.openai.com), le texte est envoyé à ce serveur."
+  },
+  "oaiKey": {
+    "message": "Clé API (facultatif)"
+  },
+  "oaiModel": {
+    "message": "Modèle"
+  },
+  "oaiUrl": {
+    "message": "URL du serveur (jusqu'à /v1)"
+  },
+  "oaiVoice": {
+    "message": "Nom de la voix"
+  },
+  "pause": {
+    "message": "Pause entre les phrases (s)"
+  },
+  "sectionAgent": {
+    "message": "Voix de Muse"
+  },
+  "sectionUser": {
+    "message": "Votre voix"
+  },
+  "speaker": {
+    "message": "Locuteur"
+  },
+  "speakerNotLoaded": {
+    "message": "non chargé"
+  },
+  "speed": {
+    "message": "Vitesse"
+  },
+  "statusEngineSwitched": {
+    "message": "Moteur changé. Veuillez choisir à nouveau un locuteur."
+  },
+  "statusNotLoaded": {
+    "message": "Non chargé dans l'onglet Muse. Veuillez recharger la page."
+  },
+  "statusPermissionDenied": {
+    "message": "L'autorisation pour cette URL n'a pas été accordée."
+  },
+  "statusPlaying": {
+    "message": "Lecture…"
+  },
+  "statusSpeakersFail": {
+    "message": "Impossible de récupérer la liste des locuteurs. Le moteur est-il en cours d'exécution ?"
+  },
+  "statusSwitchedApi": {
+    "message": "Passage au moteur compatible VOICEVOX."
+  },
+  "statusSwitchedOpenAI": {
+    "message": "Passage à l'API compatible OpenAI."
+  },
+  "statusSwitchedWeb": {
+    "message": "Passage à la voix intégrée du navigateur."
+  },
+  "statusTabNotFound": {
+    "message": "Aucun onglet Muse trouvé."
+  },
+  "stop": {
+    "message": "Arrêter"
+  },
+  "testAgent": {
+    "message": "Test (Muse)"
+  },
+  "testAgentText": {
+    "message": "Bonjour, ici YoMuse."
+  },
+  "testUser": {
+    "message": "Test (Vous)"
+  },
+  "testUserText": {
+    "message": "Ceci est un test de votre voix."
+  },
+  "toggleTitleOff": {
+    "message": "YoMuse : lecture désactivée (cliquer pour activer)"
+  },
+  "toggleTitleOn": {
+    "message": "YoMuse : lecture activée (cliquer pour désactiver)"
+  },
+  "voice": {
+    "message": "Voix"
+  },
+  "voiceAuto": {
+    "message": "(Automatique)"
+  },
+  "volume": {
+    "message": "Volume"
+  },
+  "stopOnSend": {
+    "message": "Stop read-aloud when posting"
+  }
+}

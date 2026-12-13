@@ -1,0 +1,714 @@
+// YoMuse content script — runs on muse.ai
+// Finds chat bubbles (verified DOM, 2026-12-06, Brave):
+//   bubble: div.hatch-chat-groupable-bubble
+//   user bubble: class bg-chat-user-bubble + sr-only "自分:"
+//   agent bubble: anything else (usually contains .prose /
+//     [data-hatch-markdown-streaming], "true" while streaming, "false" when done)
+// Agent detection must NOT depend on the streaming attribute alone: a bubble
+// is inserted into the DOM before its prose/streaming child exists, and the
+// attribute element can be absent entirely. A missing streaming element is
+// treated as "done".
+// Text extraction: clone bubble, remove [data-copy-exclude] (option buttons,
+// labels), then read the .prose text (user bubbles have no .prose: read the
+// clone itself).
+// Each side ("agent" / "user") has its own voice: engine type + engine +
+// speaker + speed + volume + pause. Engine types: "api" (VOICEVOX-compatible
+// local engine, synthesized in the background worker) and "webspeech"
+// (browser built-in speechSynthesis, spoken here in the page).
+'use strict';
+
+const DEFAULTS = {
+  enabled: true, // master on/off: false stops playback, suppresses auto-read, hides bubble buttons
+  engineType: 'api',
+  engineUrl: 'http://127.0.0.1:50021', // VOICEVOX; AivisSpeech is 10101, COEIROINK is 50032
+  speakerId: 3,
+  webVoice: '',
+  openaiUrl: 'http://127.0.0.1:8880/v1', // Kokoro-FastAPI default; OpenAI is https://api.openai.com/v1
+  openaiModel: 'kokoro',
+  openaiVoice: 'af_sarah',
+  openaiKey: '',
+  speed: 1.0,
+  volume: 1.0,
+  pause: 0.1,
+  autoRead: false,
+  agentVoiceEnabled: true,
+  userEngineType: 'api',
+  userEngineUrl: 'http://127.0.0.1:50021',
+  userSpeakerId: 3,
+  userWebVoice: '',
+  userOpenaiUrl: 'http://127.0.0.1:8880/v1',
+  userOpenaiModel: 'kokoro',
+  userOpenaiVoice: 'af_sarah',
+  userOpenaiKey: '',
+  userSpeed: 1.0,
+  userVolume: 1.0,
+  userPause: 0.1,
+  userAutoRead: false,
+  userVoiceEnabled: true,
+  avatarSync: true, // YoMuse Home: report state to the avatar gadget
+  stopOnSend: true, // stop read-aloud when posting
+  avatarUrl: 'http://127.0.0.1:8931/state',
+  voiceUpdatedAt: 0, // two-way sync timestamp with the app
+};
+
+let settings = { ...DEFAULTS };
+let queue = []; // items: { text, side }
+let currentAudio = null;
+let playing = false;
+let currentSide = null; // side of the sentence now playing/synthesizing
+
+chrome.storage.sync.get(DEFAULTS, (s) => {
+  settings = { ...DEFAULTS, ...s };
+  applyEnabled();
+});
+let applyingAppSettings = false;
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'sync') return;
+  for (const [k, v] of Object.entries(changes)) settings[k] = v.newValue;
+  if ('enabled' in changes) applyEnabled();
+  const voiceKeys = ['engineType', 'engineUrl', 'speakerId', 'webVoice',
+    'openaiUrl', 'openaiModel', 'openaiVoice', 'openaiKey', 'speed',
+    'volume', 'pause', 'autoRead', 'agentVoiceEnabled',
+    'userEngineType', 'userEngineUrl', 'userSpeakerId', 'userWebVoice',
+    'userOpenaiUrl', 'userOpenaiModel', 'userOpenaiVoice', 'userOpenaiKey',
+    'userSpeed', 'userVolume', 'userPause', 'userAutoRead',
+    'userVoiceEnabled', 'stopOnSend'];
+  if (!applyingAppSettings && voiceKeys.some((k) => k in changes)) {
+    if ('engineType' in changes || 'engineUrl' in changes) {
+      settings.agentVoiceEnabled = true;
+    }
+    if ('userEngineType' in changes || 'userEngineUrl' in changes) {
+      settings.userVoiceEnabled = true;
+    }
+    reportVoiceSettingsToApp();
+  }
+});
+
+function appBaseUrl() {
+  try {
+    return new URL(settings.avatarUrl || 'http://127.0.0.1:8931/state').origin;
+  } catch (e) {
+    return 'http://127.0.0.1:8931';
+  }
+}
+
+const ENGINE_PORTS = { voicevox: 50021, aivisspeech: 10101, coeiroink: 50032 };
+
+const SIDE_KEYS = {
+  agent: { prefix: '', enabled: 'agentVoiceEnabled', autoRead: 'autoRead' },
+  user: { prefix: 'user', enabled: 'userVoiceEnabled', autoRead: 'userAutoRead' },
+};
+
+function sideSetting(side, name) {
+  const prefix = SIDE_KEYS[side].prefix;
+  return prefix ? prefix + name[0].toUpperCase() + name.slice(1) : name;
+}
+
+function appSidePatch(side, cfg) {
+  if (!cfg) return {};
+  const patch = {};
+  const set = (name, value) => {
+    if (value !== undefined) patch[sideSetting(side, name)] = value;
+  };
+  patch[SIDE_KEYS[side].enabled] = cfg.engine !== 'none';
+  if (cfg.engine in ENGINE_PORTS) {
+    set('engineType', 'api');
+    set('engineUrl', 'http://127.0.0.1:' + ENGINE_PORTS[cfg.engine]);
+  } else if (cfg.engine === 'openai') {
+    set('engineType', 'openai');
+  } else if (cfg.engine === 'webspeech') {
+    set('engineType', 'webspeech');
+  }
+  set('speakerId', cfg.speaker_id);
+  set('webVoice', cfg.web_voice);
+  set('openaiUrl', cfg.openai_base_url);
+  set('openaiKey', cfg.openai_api_key);
+  set('openaiModel', cfg.openai_model);
+  set('openaiVoice', cfg.openai_voice);
+  set('speed', cfg.speed);
+  set('volume', cfg.volume);
+  set('pause', cfg.pause);
+  if (cfg.auto_read !== undefined) patch[SIDE_KEYS[side].autoRead] = cfg.auto_read;
+  return patch;
+}
+
+function extensionSideToApp(side) {
+  const get = (name) => settings[sideSetting(side, name)];
+  let engine = 'voicevox';
+  if (!settings[SIDE_KEYS[side].enabled]) engine = 'none';
+  else if (get('engineType') === 'openai') engine = 'openai';
+  else if (get('engineType') === 'webspeech') engine = 'webspeech';
+  else if ((get('engineUrl') || '').includes('10101')) engine = 'aivisspeech';
+  else if ((get('engineUrl') || '').includes('50032')) engine = 'coeiroink';
+  return {
+    engine,
+    speaker_id: get('speakerId'),
+    web_voice: get('webVoice'),
+    openai_base_url: get('openaiUrl'),
+    openai_api_key: get('openaiKey'),
+    openai_model: get('openaiModel'),
+    openai_voice: get('openaiVoice'),
+    speed: get('speed'),
+    volume: get('volume'),
+    pause: get('pause'),
+    auto_read: settings[SIDE_KEYS[side].autoRead],
+  };
+}
+
+async function syncSettingsFromApp() {
+  try {
+    const res = await fetch(appBaseUrl() + '/extension-settings');
+    if (!res.ok) return;
+    const data = await res.json();
+    const voice = data.voice || {};
+    if (!voice.updated_at || voice.updated_at <= (settings.voiceUpdatedAt || 0)) return;
+    const patch = {
+      voiceUpdatedAt: voice.updated_at,
+      ...(voice.stop_on_send !== undefined
+        ? { stopOnSend: !!voice.stop_on_send } : {}),
+      ...appSidePatch('agent', voice.agent || voice),
+      ...appSidePatch('user', voice.user),
+    };
+    applyingAppSettings = true;
+    await chrome.storage.sync.set(patch);
+    Object.assign(settings, patch);
+    applyingAppSettings = false;
+  } catch (e) { /* app not running: keep local settings */ }
+}
+
+async function reportVoiceSettingsToApp() {
+  const now = Date.now() / 1000;
+  settings.voiceUpdatedAt = now;
+  try {
+    await fetch(appBaseUrl() + '/extension-settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voice: {
+        agent: extensionSideToApp('agent'),
+        user: extensionSideToApp('user'),
+        sync: true,
+        stop_on_send: settings.stopOnSend !== false,
+        updated_at: now,
+      } }),
+    });
+    chrome.storage.sync.set({ voiceUpdatedAt: now });
+  } catch (e) { /* app not running: reported on next change */ }
+}
+setInterval(syncSettingsFromApp, 30000);
+setTimeout(syncSettingsFromApp, 1500);
+
+function isUserBubble(bubble) {
+  return bubble.classList.contains('bg-chat-user-bubble');
+}
+
+function sideOf(bubble) {
+  if (isUserBubble(bubble)) return 'user';
+  return 'agent'; // groupable bubbles are either the user's or Muse's
+}
+
+function voiceFor(side) {
+  return side === 'user'
+    ? { engineType: settings.userEngineType, engineUrl: settings.userEngineUrl, speakerId: settings.userSpeakerId, webVoice: settings.userWebVoice, openaiUrl: settings.userOpenaiUrl, openaiModel: settings.userOpenaiModel, openaiVoice: settings.userOpenaiVoice, openaiKey: settings.userOpenaiKey, speed: settings.userSpeed, volume: settings.userVolume, pause: settings.userPause }
+    : { engineType: settings.engineType, engineUrl: settings.engineUrl, speakerId: settings.speakerId, webVoice: settings.webVoice, openaiUrl: settings.openaiUrl, openaiModel: settings.openaiModel, openaiVoice: settings.openaiVoice, openaiKey: settings.openaiKey, speed: settings.speed, volume: settings.volume, pause: settings.pause };
+}
+
+function isStreamingDone(bubble) {
+  const prose = bubble.querySelector('[data-hatch-markdown-streaming]');
+  if (!prose) return true; // no streaming marker: nothing is streaming
+  return prose.getAttribute('data-hatch-markdown-streaming') === 'false';
+}
+
+function cleanText(bubble) {
+  const clone = bubble.cloneNode(true);
+  clone.querySelectorAll('[data-copy-exclude]').forEach((el) => el.remove());
+  clone.querySelectorAll('.yomuse-btn').forEach((el) => el.remove());
+  const prose = clone.querySelector('.prose') || clone;
+  let text = prose.innerText || '';
+  text = text
+    .replace(/\[\[hatch_widget:[^\]]+\]\]/g, '') // widget tokens
+    .replace(/https?:\/\/\S+/g, '') // URLs are unreadable
+    .replace(/```[\s\S]*?```/g, '') // code fences
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1') // images
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1') // links keep label
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/[*_~]{1,3}([^*_~]+)[*_~]{1,3}/g, '$1')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return text;
+}
+
+function splitSentences(text) {
+  // A single line break is just visual wrapping in chat: join the lines so
+  // they are synthesized as one chunk (each chunk boundary costs a pause).
+  // A blank line stays a sentence boundary.
+  const joined = text
+    .replace(/([^\n])\n(?!\n)/g, '$1')
+    .replace(/\n{2,}/g, '\n')
+    // Latin sentence ends: ". " / "! " / "? " before a capital, digit or
+    // quote also count as boundaries. Decimals (3.5) and versions (0.2.4)
+    // have no space after the dot, so they are not split.
+    .replace(/([.!?])\s+(?=[A-Z0-9"“'「（(])/g, '$1\n');
+  const parts = joined.match(/[^。！？\n]+[。！？]?/g) || [];
+  // Cap chunk length: very long chunks can fail or truncate in the
+  // engine (audio_query carries the text in the URL), which used to
+  // silently skip the rest of the sentence.
+  const out = [];
+  for (const part of parts.map((s) => s.trim()).filter((s) => s.length > 1)) {
+    let rest = part;
+    while (rest.length > 80) {
+      let cut = Math.max(rest.lastIndexOf('、', 80),
+                         rest.lastIndexOf(' ', 80),
+                         rest.lastIndexOf('，', 80));
+      if (cut < 30) cut = 80;
+      out.push(rest.slice(0, cut + 1).trim());
+      rest = rest.slice(cut + 1).trim();
+    }
+    if (rest) out.push(rest);
+  }
+  return out;
+}
+
+const recentReads = new Map(); // `${side}:${text}` -> timestamp of last enqueue
+
+function speakBubble(bubble, side) {
+  if (settings[side === 'user' ? 'userVoiceEnabled' : 'agentVoiceEnabled'] === false) return;
+  if (side === 'agent' && !isStreamingDone(bubble)) return;
+  const text = cleanText(bubble);
+  if (!text) return;
+  // Duplicate guard: the chat UI can replace a bubble's DOM node when it
+  // re-renders (e.g. right after sending), which drops the dataset flags
+  // and would make the same message be read twice. The same side + text
+  // within a few seconds counts as the same message.
+  const key = side + ':' + text;
+  const now = Date.now();
+  if (now - (recentReads.get(key) || 0) < 5000) {
+    bubble.dataset.yomuseRead = 'true';
+    return;
+  }
+  if (recentReads.size > 500) recentReads.clear();
+  recentReads.set(key, now);
+  enqueue(splitSentences(text), side, bubble);
+  bubble.dataset.yomuseRead = 'true';
+}
+
+function enqueue(sentences, side, bubble) {
+  const s = side === 'user' ? 'user' : 'agent';
+  queue.push(...sentences.map((text) => ({ text, side: s, bubble: bubble || null })));
+  if (!playing) playNext();
+}
+
+let session = 0; // bumped by stopAll() to invalidate in-flight prefetches
+let prefetched = null; // { key, promise } for the next queue item
+const keyOf = (item) => `${item.side}:${item.text}`;
+
+function synthPromise(item) {
+  const attempt = () => chrome.runtime.sendMessage(
+    { type: 'synthesize', text: item.text, voice: voiceFor(item.side) }
+  ).then((res) => {
+    if (!res || !res.ok) throw new Error(res?.error || 'synthesis failed');
+    return res.audioUrl;
+  });
+  // Retries: a service-worker restart mid-synthesis loses the
+  // response and used to skip the sentence silently.
+  return attempt()
+    .catch(() => new Promise((r) => setTimeout(r, 500)).then(attempt))
+    .catch(() => new Promise((r) => setTimeout(r, 1500)).then(attempt));
+}
+
+function stopAll() {
+  session++;
+  queue = [];
+  prefetched = null;
+  if (currentAudio) { currentAudio.pause(); currentAudio = null; }
+  try { speechSynthesis.cancel(); } catch (e) { /* not available */ }
+  showPlaying(null);
+  playing = false;
+  currentSide = null;
+}
+
+// Subtle pulse on the bubble currently being read, so the eye can follow
+// the playback position. Injected as a page <style> (content scripts have
+// no CSS file of their own here). Honors prefers-reduced-motion.
+const styleEl = document.createElement('style');
+styleEl.textContent = `
+@keyframes yomuse-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(214, 90, 170, 0); }
+  50% { box-shadow: 0 0 0 3px rgba(214, 90, 170, .45); }
+}
+@keyframes yomuse-btn-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.22); }
+}
+.yomuse-playing { animation: yomuse-pulse 1.6s ease-in-out infinite; }
+.yomuse-playing .yomuse-btn { animation: yomuse-btn-pulse 1.6s ease-in-out infinite; opacity: 1; }
+body.yomuse-off .yomuse-btn { display: none !important; }
+#yomuse-toggle {
+  position: fixed; right: 16px; bottom: 16px; z-index: 2147483000;
+  width: 42px; height: 42px; border-radius: 999px;
+  border: 1px solid rgba(0,0,0,.18); background: rgba(255,255,255,.9);
+  box-shadow: 0 2px 10px rgba(0,0,0,.18); cursor: pointer;
+  font-size: 19px; line-height: 1; opacity: .8; transition: opacity .15s;
+}
+#yomuse-toggle:hover { opacity: 1; }
+#yomuse-toggle.yomuse-toggle-off { opacity: .45; filter: grayscale(1); }
+#yomuse-toggle.yomuse-toggle-off:hover { opacity: .8; }
+@media (prefers-reduced-motion: reduce) {
+  .yomuse-playing { animation: none; box-shadow: 0 0 0 2px rgba(214, 90, 170, .6); }
+  .yomuse-playing .yomuse-btn { animation: none; }
+}`;
+document.head.appendChild(styleEl);
+
+// Master on/off toggle, floating in the page so reading can be silenced
+// (or resumed) with one click without opening the popup. The same
+// `enabled` setting is mirrored by the switch at the top of the popup;
+// storage.onChanged keeps every open tab in sync. Turning OFF stops any
+// current playback, suppresses auto-read, and hides the bubble buttons.
+const toggleBtn = document.createElement('button');
+toggleBtn.type = 'button';
+toggleBtn.id = 'yomuse-toggle';
+toggleBtn.addEventListener('click', () => {
+  settings.enabled = settings.enabled === false;
+  chrome.storage.sync.set({ enabled: settings.enabled });
+  applyEnabled();
+});
+document.body.appendChild(toggleBtn);
+
+function applyEnabled() {
+  const on = settings.enabled !== false;
+  document.body.classList.toggle('yomuse-off', !on);
+  toggleBtn.textContent = on ? '🔊' : '🔇';
+  toggleBtn.classList.toggle('yomuse-toggle-off', !on);
+  toggleBtn.title = chrome.i18n.getMessage(on ? 'toggleTitleOn' : 'toggleTitleOff') || 'YoMuse';
+  toggleBtn.setAttribute('aria-pressed', String(on));
+  if (!on) stopAll();
+}
+applyEnabled();
+
+// The bubble currently being read shows ⏹ on its button (clicking it stops,
+// like every YoMuse button does while playing); all others show 🔊.
+let shownBubble = null;
+function showPlaying(bubble) {
+  if (shownBubble && shownBubble !== bubble) {
+    const b = shownBubble.querySelector('.yomuse-btn');
+    if (b) b.textContent = '🔊';
+    shownBubble.classList.remove('yomuse-playing');
+  }
+  shownBubble = bubble || null;
+  if (shownBubble) {
+    const b = shownBubble.querySelector('.yomuse-btn');
+    if (b) b.textContent = '⏹';
+    shownBubble.classList.add('yomuse-playing');
+  }
+}
+
+function speakWebSpeech(item, voice, mySession) {
+  let advanced = false;
+  const advance = () => {
+    if (advanced) return;
+    advanced = true;
+    if (mySession !== session) return;
+    setTimeout(() => { if (mySession === session) playNext(); }, (voice.pause ?? 0.1) * 1000);
+  };
+  try {
+    const u = new SpeechSynthesisUtterance(item.text);
+    if (voice.webVoice) {
+      const v = speechSynthesis.getVoices().find((x) => x.voiceURI === voice.webVoice);
+      if (v) { u.voice = v; u.lang = v.lang; }
+    }
+    u.rate = voice.speed ?? 1.0;
+    u.volume = Math.min(voice.volume ?? 1.0, 1); // speechSynthesis volume is 0..1
+    u.onend = advance;
+    u.onerror = advance;
+    speechSynthesis.speak(u);
+  } catch (e) {
+    console.warn('[YoMuse]', e);
+    advance();
+  }
+}
+
+async function playNext() {
+  if (!queue.length) { playing = false; currentSide = null; showPlaying(null); return; }
+  playing = true;
+  const mySession = session;
+  const item = queue.shift();
+  currentSide = item.side;
+  showPlaying(item.bubble);
+  const voice = voiceFor(item.side);
+  if (voice.engineType === 'webspeech') { prefetched = null; speakWebSpeech(item, voice, mySession); return; }
+  // Use the prefetch if it matches, and immediately start synthesizing the
+  // following sentence so playback has no synthesis-latency gap.
+  const pending = (prefetched && prefetched.key === keyOf(item))
+    ? prefetched.promise
+    : synthPromise(item);
+  prefetched = null;
+  if (queue.length && voiceFor(queue[0].side).engineType !== 'webspeech') {
+    prefetched = { key: keyOf(queue[0]), promise: synthPromise(queue[0]) };
+    prefetched.promise.catch(() => {});
+  }
+  try {
+    const audioUrl = await pending;
+    if (mySession !== session) return; // stopped while synthesizing
+    currentAudio = new Audio(audioUrl);
+    if (voice.engineType === 'openai') {
+      // The OpenAI-compatible API has neither a volume nor a trailing-pause
+      // parameter: volume is applied on the element (0..1, no amplification)
+      // and the pause becomes a delay before the next sentence.
+      currentAudio.volume = Math.min(voice.volume ?? 1.0, 1);
+    }
+    const advance = () => {
+      currentAudio = null;
+      if (mySession !== session) return;
+      if (voice.engineType === 'openai' && (voice.pause ?? 0) > 0) {
+        setTimeout(() => { if (mySession === session) playNext(); }, voice.pause * 1000);
+      } else playNext();
+    };
+    currentAudio.onended = advance;
+    currentAudio.onerror = advance;
+    await currentAudio.play();
+  } catch (e) {
+    console.warn('[YoMuse]', e);
+    if (mySession === session) { prefetched = null; playNext(); }
+  }
+}
+
+function attachButton(bubble, side) {
+  if (bubble.dataset.yomuseButton) return;
+  bubble.dataset.yomuseButton = 'true';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'yomuse-btn';
+  btn.textContent = '🔊';
+  btn.title = chrome.i18n.getMessage(side === 'user' ? 'btnTitleUser' : 'btnTitleAgent') || 'YoMuse';
+  btn.style.cssText = [
+    'position:absolute', 'top:6px', 'right:6px', 'z-index:10',
+    'width:28px', 'height:28px', 'border-radius:999px', 'border:1px solid rgba(0,0,0,.15)',
+    'background:rgba(255,255,255,.85)', 'cursor:pointer', 'font-size:14px', 'line-height:1',
+    'opacity:.75',
+  ].join(';');
+  btn.addEventListener('mouseenter', () => { btn.style.opacity = '1'; });
+  btn.addEventListener('mouseleave', () => { btn.style.opacity = '.75'; });
+  btn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if (playing || queue.length) { stopAll(); btn.textContent = '🔊'; return; }
+    btn.textContent = '⏹';
+    speakBubble(bubble, side);
+  });
+  const cs = getComputedStyle(bubble);
+  if (cs.position === 'static') bubble.style.position = 'relative';
+  bubble.appendChild(btn);
+}
+
+// Thinking latch: the streaming attribute can appear late, so a newly
+// sent user bubble (or an agent bubble seen generating) latches the
+// thinking state until the reply completes or speaking starts.
+let thinkingLatchUntil = 0;
+// History bubbles load asynchronously after page load / chat switch;
+// ignore "new bubble" latching during that window.
+let latchSuppressUntil = Date.now() + 6000;
+function latchThinking() {
+  if (Date.now() < latchSuppressUntil) return;
+  thinkingLatchUntil = Date.now() + 180000;
+  if (typeof pushAvatarState === 'function') pushAvatarState();
+}
+function clearThinkingLatch() {
+  if (thinkingLatchUntil) {
+    thinkingLatchUntil = 0;
+    if (typeof pushAvatarState === 'function') pushAvatarState();
+  }
+}
+
+function scan(root, initial) {
+  (root || document).querySelectorAll('.hatch-chat-groupable-bubble').forEach((bubble) => {
+    const side = sideOf(bubble);
+    attachButton(bubble, side);
+    if (initial) {
+      // Everything already on the page at load is history, on BOTH sides:
+      // mark it read so auto-read never starts playing the backlog.
+      bubble.dataset.yomuseRead = 'true';
+      bubble.dataset.yomuseSeen = 'true';
+      return;
+    }
+    const firstSeen = !bubble.dataset.yomuseSeen;
+    bubble.dataset.yomuseSeen = 'true';
+    if (side === 'agent') {
+      if (!isStreamingDone(bubble)) {
+        if (firstSeen) latchThinking();
+        // Seen while generating: arm it, so only replies that were actually
+        // witnessed streaming get auto-read when they complete. A done
+        // bubble that was never armed is loaded history (e.g. scrolling up),
+        // not a new reply.
+        bubble.dataset.yomuseArmed = 'true';
+      } else if (bubble.dataset.yomuseArmed && !bubble.dataset.yomuseRead) {
+        clearThinkingLatch();
+        analyzeBubbleEmotion(bubble);
+        // While the master switch is OFF, mark it read instead of speaking,
+        // so turning back ON never dumps a backlog of missed replies.
+        if (settings.enabled === false) bubble.dataset.yomuseRead = 'true';
+        else if (settings.autoRead) speakBubble(bubble, side);
+      }
+    } else if (firstSeen) {
+      if (settings.stopOnSend !== false && Date.now() >= latchSuppressUntil) {
+        stopAll();
+      }
+      latchThinking();
+    }
+    if (side !== 'agent' && !bubble.dataset.yomuseRead) {
+      if (settings.enabled === false) bubble.dataset.yomuseRead = 'true';
+      else if (settings.userAutoRead) speakBubble(bubble, side);
+    }
+  });
+}
+
+// Bubbles are inserted before their inner prose exists, so a scan of only the
+// added node's descendants misses them. Any mutation therefore schedules a
+// debounced full scan (button attachment is idempotent via dataset flags).
+let scanTimer = null;
+function scheduleScan() {
+  if (scanTimer) return;
+  scanTimer = setTimeout(() => { scanTimer = null; scan(document, false); }, 250);
+}
+
+const observer = new MutationObserver((mutations) => {
+  for (const m of mutations) {
+    if (m.type === 'attributes' && m.attributeName === 'data-hatch-markdown-streaming') {
+      const bubble = m.target.closest?.('.hatch-chat-groupable-bubble');
+      if (bubble) {
+        attachButton(bubble, sideOf(bubble));
+        if (isStreamingDone(bubble) && !bubble.dataset.yomuseRead) {
+          clearThinkingLatch();
+          analyzeBubbleEmotion(bubble);
+          if (settings.enabled === false) bubble.dataset.yomuseRead = 'true';
+          else if (settings.autoRead) speakBubble(bubble, 'agent');
+        }
+      }
+      continue;
+    }
+    if (m.addedNodes.length) scheduleScan();
+  }
+});
+
+observer.observe(document.body, {
+  childList: true,
+  subtree: true,
+  attributes: true,
+  attributeFilter: ['data-hatch-markdown-streaming'],
+});
+
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg?.type === 'speakText' && msg.text) enqueue(splitSentences(msg.text), msg.side);
+  if (msg?.type === 'stop') stopAll();
+});
+
+
+// ---- YoMuse Home avatar sync ----
+// speaking: agent-side playback only (J's own read-aloud never moves
+// the face). thinking: an agent bubble is streaming. Else idle.
+// State name only; no text leaves the page. Fire-and-forget: if the
+// avatar server is down, read-aloud is unaffected.
+let lastAvatarState = null, lastAvatarSent = 0;
+let lastAvatarChatId = null;
+function currentChatId() {
+  const match = location.pathname.match(
+    /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+  if (match) return match[0];
+  const parts = location.pathname.split('/').filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : null;
+}
+function avatarStateNow() {
+  if (currentSide === 'agent' || queue.some((q) => q.side === 'agent')) return 'speaking';
+  if (document.querySelector('[data-hatch-markdown-streaming="true"]')) return 'thinking';
+  if (Date.now() < thinkingLatchUntil) return 'thinking';
+  return 'idle';
+}
+// Emotion analysis runs here in the browser; only the label and
+// intensity are sent to the app. Dictionary comes from the app.
+let emotionDictionary = null;
+let currentEmotion = null; // {emotion, intensity, at}
+async function fetchEmotionDictionary() {
+  try {
+    const res = await fetch(appBaseUrl() + '/dictionary');
+    if (!res.ok) return;
+    const data = await res.json();
+    emotionDictionary = data.emotions || data;
+  } catch (e) { /* app not running */ }
+}
+const EMOTION_NEGATIONS = ['ない', 'ません', 'じゃない', 'ではない', 'なく', 'ぬ'];
+function analyzeBubbleEmotion(bubble) {
+  if (!emotionDictionary) { fetchEmotionDictionary(); return; }
+  const text = cleanText(bubble);
+  if (!text) return;
+  let best = null, bestScore = 0;
+  for (const [emotion, words] of Object.entries(emotionDictionary)) {
+    let total = 0;
+    const entries = Array.isArray(words)
+      ? words.map((w) => [w, 1]) : Object.entries(words);
+    for (const [word, weight] of entries) {
+      let idx = text.indexOf(word);
+      while (idx !== -1) {
+        const tail = text.slice(idx + word.length, idx + word.length + 8);
+        total += EMOTION_NEGATIONS.some((n) => tail.includes(n))
+          ? -weight : weight;
+        idx = text.indexOf(word, idx + word.length);
+      }
+    }
+    if (total > bestScore) { bestScore = total; best = emotion; }
+  }
+  if (best) {
+    currentEmotion = {
+      emotion: best,
+      intensity: Math.min(1, bestScore / 3),
+      at: Date.now(),
+    };
+    lastAvatarSent = 0; // force next push to carry the emotion
+    pushAvatarState();
+  }
+}
+fetchEmotionDictionary();
+setInterval(fetchEmotionDictionary, 300000);
+
+function pushAvatarState() {
+  if (settings.avatarSync === false) return;
+  const st = avatarStateNow();
+  const now = Date.now();
+  const chatId = currentChatId();
+  if (lastAvatarChatId && chatId !== lastAvatarChatId) {
+    latchSuppressUntil = Date.now() + 6000;
+    thinkingLatchUntil = 0;
+  }
+  if (st === lastAvatarState && chatId === lastAvatarChatId
+      && now - lastAvatarSent < 30000) return;
+  lastAvatarState = st; lastAvatarSent = now; lastAvatarChatId = chatId;
+  try {
+    fetch(settings.avatarUrl || 'http://127.0.0.1:8931/state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        state: st,
+        source: 'yomuse',
+        version: chrome.runtime.getManifest().version,
+        chat_id: chatId,
+        chat_title: document.title || '',
+        chat_url: location.href,
+        ...(currentEmotion && Date.now() - currentEmotion.at < 60000
+          ? { emotion: currentEmotion.emotion,
+              intensity: currentEmotion.intensity } : {}),
+      }),
+    }).catch(() => {});
+  } catch (e) { /* avatar server down: ignore */ }
+}
+setInterval(pushAvatarState, 200);
+// React to streaming start/stop immediately instead of waiting for
+// the next poll tick.
+let avatarPushQueued = false;
+new MutationObserver(() => {
+  if (avatarPushQueued) return;
+  avatarPushQueued = true;
+  setTimeout(() => { avatarPushQueued = false; pushAvatarState(); }, 50);
+}).observe(document.documentElement, {
+  subtree: true, childList: true,
+  attributes: true, attributeFilter: ['data-hatch-markdown-streaming'],
+});
+
+scan(document, true);

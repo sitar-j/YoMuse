@@ -1,0 +1,138 @@
+{
+  "appDescription": {
+    "message": "非官方：将 Muse 的回复和你自己的消息分别用不同的声音朗读——通过本地 VOICEVOX 兼容 TTS 引擎（VOICEVOX / AivisSpeech / COEIROINK）、浏览器内置 Web Speech 声音，或 OpenAI 兼容 API。使用本地引擎时，文本只会发送到本地引擎。",
+    "description": "Extension description"
+  },
+  "autoReadAgent": {
+    "message": "回复完成后自动朗读"
+  },
+  "autoReadUser": {
+    "message": "也自动朗读我的消息（仅页面加载后发送的）"
+  },
+  "btnTitleAgent": {
+    "message": "YoMuse：朗读这条回复"
+  },
+  "btnTitleUser": {
+    "message": "YoMuse：朗读这条消息"
+  },
+  "cmdStopDesc": {
+    "message": "YoMuse：停止朗读"
+  },
+  "enginePreset": {
+    "message": "引擎预设"
+  },
+  "enginePresetCustom": {
+    "message": "自定义（编辑下方 URL）"
+  },
+  "engineType": {
+    "message": "引擎类型"
+  },
+  "engineTypeApi": {
+    "message": "VOICEVOX 兼容引擎（本地）"
+  },
+  "engineTypeOpenAI": {
+    "message": "OpenAI 兼容 API"
+  },
+  "engineTypeWeb": {
+    "message": "浏览器内置声音（Web Speech）"
+  },
+  "engineUrl": {
+    "message": "引擎（URL）"
+  },
+  "masterToggle": {
+    "message": "朗读"
+  },
+  "note": {
+    "message": "非官方个人扩展。使用 VOICEVOX 兼容引擎时，文本只会发送到本地语音引擎。如果将 OpenAI 兼容 API 指向云服务器（例如 api.openai.com），文本会发送到该服务器。"
+  },
+  "oaiKey": {
+    "message": "API 密钥（可选）"
+  },
+  "oaiModel": {
+    "message": "模型"
+  },
+  "oaiUrl": {
+    "message": "服务器 URL（到 /v1）"
+  },
+  "oaiVoice": {
+    "message": "声音名称"
+  },
+  "pause": {
+    "message": "句间停顿（秒）"
+  },
+  "sectionAgent": {
+    "message": "Muse 的声音"
+  },
+  "sectionUser": {
+    "message": "你的声音"
+  },
+  "speaker": {
+    "message": "说话人"
+  },
+  "speakerNotLoaded": {
+    "message": "未加载"
+  },
+  "speed": {
+    "message": "速度"
+  },
+  "statusEngineSwitched": {
+    "message": "引擎已切换。请重新选择说话人。"
+  },
+  "statusNotLoaded": {
+    "message": "未在 Muse 标签页中加载。请重新加载页面。"
+  },
+  "statusPermissionDenied": {
+    "message": "未授予该 URL 的权限。"
+  },
+  "statusPlaying": {
+    "message": "播放中…"
+  },
+  "statusSpeakersFail": {
+    "message": "无法获取说话人列表。引擎正在运行吗？"
+  },
+  "statusSwitchedApi": {
+    "message": "已切换到 VOICEVOX 兼容引擎。"
+  },
+  "statusSwitchedOpenAI": {
+    "message": "已切换到 OpenAI 兼容 API。"
+  },
+  "statusSwitchedWeb": {
+    "message": "已切换到浏览器内置声音。"
+  },
+  "statusTabNotFound": {
+    "message": "未找到 Muse 标签页。"
+  },
+  "stop": {
+    "message": "停止"
+  },
+  "testAgent": {
+    "message": "测试（Muse）"
+  },
+  "testAgentText": {
+    "message": "你好，这里是 YoMuse。"
+  },
+  "testUser": {
+    "message": "测试（你）"
+  },
+  "testUserText": {
+    "message": "这是你的声音测试。"
+  },
+  "toggleTitleOff": {
+    "message": "YoMuse：朗读已关闭（点击开启）"
+  },
+  "toggleTitleOn": {
+    "message": "YoMuse：朗读已开启（点击关闭）"
+  },
+  "voice": {
+    "message": "声音"
+  },
+  "voiceAuto": {
+    "message": "（自动）"
+  },
+  "volume": {
+    "message": "音量"
+  },
+  "stopOnSend": {
+    "message": "Stop read-aloud when posting"
+  }
+}
