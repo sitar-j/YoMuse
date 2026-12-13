@@ -3112,8 +3112,7 @@ class AvatarWindow(QMainWindow):
         return panel
 
     def _available_emotions(self):
-        return core.EMOTIONS + (core.EXTRA_EMOTIONS
-                                if self.cfg.get("extra_enabled") else [])
+        return core.enabled_emotions(self.cfg)
 
     def _controls_bar(self):
         # Slim pill controls along the bottom, like the original page.
