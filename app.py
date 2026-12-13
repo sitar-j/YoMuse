@@ -3521,9 +3521,16 @@ class AvatarWindow(QMainWindow):
         self._speak_line(text)
         # Hitokoto drives the face while idle; during conversation the
         # chat-detected emotion wins.
-        if line["emotion"] != "neutral" and self.state != "speaking":
+        emotion = line["emotion"]
+        if emotion == "neutral":
+            dictionary = core.load_json(
+                HERE / "dictionary.json",
+                core.load_json(HERE / "dictionary.default.json", {}))
+            detected, _ = core.score_emotions(text, dictionary)
+            emotion = detected or "neutral"
+        if emotion != "neutral" and self.state != "speaking":
             self.emotion_until = time.time() + 20
-            self._set_emotion(line["emotion"])
+            self._set_emotion(emotion)
 
     def _on_lines(self, report):
         # import itself happens in the server thread; here we only
