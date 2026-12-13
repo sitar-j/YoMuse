@@ -279,8 +279,11 @@ def app_icon_path(cfg):
     paths = core.emotion_image_paths(cfg, "neutral")
     if paths:
         return paths[0]
-    generic = HERE / "icon.png"
-    return str(generic) if generic.exists() else None
+    for generic in (HERE / "icon.png",
+                    HERE / "extension" / "icons" / "icon128.png"):
+        if generic.exists():
+            return str(generic)
+    return None
 
 
 class AboutDialog(QDialog):
@@ -3342,6 +3345,12 @@ class AvatarWindow(QMainWindow):
                 self._face_path = random.choice(existing)
                 self.face_canvas.set_image(
                     self._face_path, instant=(slot == "thinking"))
+            return
+        icon = app_icon_path(self.cfg)
+        if icon:
+            self._face_emotion = slot
+            self._face_path = icon
+            self.face_canvas.set_image(icon, instant=True)
             return
         self._face_emotion = slot
         self._face_path = None
