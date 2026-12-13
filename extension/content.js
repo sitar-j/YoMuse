@@ -721,7 +721,7 @@ scan(document, true);
 // lines; forward only that JSON to the local app. Best effort.
 const forwardedLines = new Set();
 function forwardLinesMarker(bubble) {
-  const text = bubbleText(bubble);
+  const text = bubble.innerText || '';
   if (!text.includes('[[YOMUSE-HOME-LINES v1]]')) return;
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
