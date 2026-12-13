@@ -27,7 +27,7 @@ from PySide6.QtGui import (QAction, QColor, QIcon, QLinearGradient,
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
     QDoubleSpinBox, QFileDialog, QFormLayout,
-    QFrame, QGraphicsDropShadowEffect, QGridLayout, QGroupBox, QHBoxLayout,
+    QFrame, QGraphicsDropShadowEffect, QGridLayout, QHeaderView, QGroupBox, QHBoxLayout,
     QInputDialog, QLabel, QLayout,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
     QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox,
@@ -366,13 +366,16 @@ class LinesEditor(QDialog):
         self.store = store
         self.cfg = cfg
         self.setWindowTitle(tr("ひとこと編集"))
-        self.resize(760, 520)
+        self.resize(980, 560)
         layout = QVBoxLayout(self)
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(
             [tr("本文"), tr("カテゴリ"), tr("感情"), "scene", tr("ロック"), tr("有効")])
-        self.table.horizontalHeader().setStretchLastSection(False)
-        self.table.setColumnWidth(0, 380)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        for col, width in [(1, 90), (2, 90), (3, 90), (4, 48), (5, 48)]:
+            self.table.setColumnWidth(col, width)
+        self.table.itemChanged.connect(self._cell_changed)
         layout.addWidget(self.table)
         row = QHBoxLayout()
         for label, fn in [(tr("追加"), self.add_line), (tr("編集"), self.edit_line),
@@ -400,8 +403,28 @@ class LinesEditor(QDialog):
                       "✓" if line["enabled"] else ""]
             for j, v in enumerate(values):
                 item = QTableWidgetItem(v)
-                item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                if j in (4, 5):
+                    item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+                    item.setCheckState(Qt.Checked if v else Qt.Unchecked)
+                    item.setText("")
+                elif j != 0 or line["locked"]:
+                    item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                 self.table.setItem(i, j, item)
+
+    def _cell_changed(self, item):
+        row, col = item.row(), item.column()
+        if not (0 <= row < len(self.store.lines)):
+            return
+        line = self.store.lines[row]
+        if col == 0 and not line["locked"] and item.text().strip():
+            line["text"] = item.text().strip()
+        elif col == 4:
+            line["locked"] = item.checkState() == Qt.Checked
+        elif col == 5:
+            line["enabled"] = item.checkState() == Qt.Checked
+        else:
+            return
+        self.store.save()
 
     def _selected(self):
         row = self.table.currentRow()
@@ -3376,7 +3399,7 @@ class AvatarWindow(QMainWindow):
                 self._face_emotion = slot
                 self._face_path = random.choice(existing)
                 self.face_canvas.set_image(
-                    self._face_path, instant=first or slot == "thinking")
+                    self._face_path, instant=first or slot == "thinking" or self.state == "speaking")
             return
         icon = app_icon_path(self.cfg)
         if icon:
