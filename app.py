@@ -398,6 +398,13 @@ class LinesEditor(QDialog):
         self.refresh()
 
     def refresh(self):
+        self.table.blockSignals(True)
+        try:
+            self._refresh_rows()
+        finally:
+            self.table.blockSignals(False)
+
+    def _refresh_rows(self):
         self.table.setRowCount(len(self.store.lines))
         for i, line in enumerate(self.store.lines):
             values = [line["text"], line["category"],
