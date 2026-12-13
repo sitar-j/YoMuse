@@ -3372,7 +3372,7 @@ class AvatarWindow(QMainWindow):
             # Keep the same picture until the emotion/state slot changes.
             if getattr(self, "_face_emotion", None) != slot or \
                     getattr(self, "_face_path", None) not in existing:
-                first = getattr(self, "_face_emotion", None) is None
+                first = getattr(self, "_face_path", None) is None
                 self._face_emotion = slot
                 self._face_path = random.choice(existing)
                 self.face_canvas.set_image(
