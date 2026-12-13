@@ -3542,6 +3542,9 @@ class AvatarWindow(QMainWindow):
         if geo:
             self.setGeometry(geo["x"], geo["y"], geo["w"], geo["h"])
         self._build_ui()  # reflect layout / emotion buttons / title
+        self._face_path = None
+        self._face_emotion = None
+        self._refresh_face()
         self.next_line()
         self._refresh_face()
 
