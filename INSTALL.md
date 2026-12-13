@@ -4,13 +4,13 @@ YoMuse は2つの部品で動きます。
 
 1. **ブラウザ拡張 YoMuse**（`extension/` フォルダ）— Muse のチャットを
    読み上げ、アバターへ状態と感情ラベルを送ります。本文は送りません。
-2. **ガジェット YoMuse Home**（`YoMuse.exe` または `run.bat`）—
+2. **ガジェット YoMuse Home**（Windows: `YoMuse.exe` / Linux: `run.sh`）—
    アバターの住処、ひとこと、音声エンジン等の同時起動を担います。
 
 ## 手順
 
 ### 1. YoMuse Home を起動する
-1. 新しい空フォルダに展開し、`run.bat`（または `YoMuse.exe`）を実行します。
+1. 新しい空フォルダに展開し、Windowsは `YoMuse.exe`、Linuxは `run.sh` を実行します。
    既存フォルダへ上書き展開すると、以前の設定・画像・ひとことが残ります。
 2. 初期設定ウィザードで、言語、アバター名、レイアウト、標準画像、
    喜び／怒り／哀しみ／微笑みの画像（任意）、チャット窓、
@@ -53,13 +53,14 @@ YoMuse has two parts:
 
 1. **YoMuse browser extension** (`extension/` folder) — reads Muse chats
    aloud and sends state/emotion labels to the avatar. Chat text is not sent.
-2. **YoMuse Home gadget** (`YoMuse.exe` or `run.bat`) — the avatar's home,
+2. **YoMuse Home gadget** (Windows: `YoMuse.exe` / Linux: `run.sh`) — the avatar's home,
    one-liners, and simultaneous launching of voice engines.
 
 ## Steps
 
 ### 1. Start YoMuse Home
-1. Extract into a new empty folder and run `YoMuse.exe` (or `run.bat`).
+1. Extract into a new empty folder and run `YoMuse.exe` on Windows,
+   or `run.sh` on Linux.
    Extracting over an existing folder keeps your settings, images, and lines.
 2. The setup wizard walks you through language, avatar name, layout,
    standard image, optional emotion images, the chat window, and the

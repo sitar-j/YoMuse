@@ -14,6 +14,11 @@ YoMuse は、Muse のチャットを読み上げるブラウザ拡張と、
 
 ## 動かし方
 
+Windows: リリースzipの `YoMuse.exe` を実行（Python不要）。
+`extension/` フォルダと `dictionary.default.json` を同じ場所に置いてください。
+
+Linux / ソースから:
+
 ```bash
 pip install -r requirements.txt
 python app.py            # 通常起動（チャット窓も開く）
@@ -96,15 +101,17 @@ and **YoMuse Home**, an avatar gadget.
 
 ## Run
 
+Windows: run `YoMuse.exe` from the release zip (no Python needed).
+Put the exe next to the `extension/` folder and `dictionary.default.json`.
+
+Linux / from source:
+
 ```bash
 pip install -r requirements.txt
 python app.py            # normal start (opens the chat window too)
 python app.py --no-chat  # without the chat window
 python app.py --wizard   # rerun the setup wizard
 ```
-
-On Windows, `YoMuse.exe` from the release zip works without Python.
-Put the exe next to the `extension/` folder and `dictionary.default.json`.
 
 ## Extension only
 
