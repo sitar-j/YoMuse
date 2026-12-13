@@ -1,5 +1,7 @@
 # YoMuse 1.00
 
+**ダウンロード / Download:** [GitHub Releases](https://github.com/sitar-j/YoMuse/releases) （Windows版exe入りzip / Windows zip with exe）
+
 YoMuse は、Muse のチャットを読み上げるブラウザ拡張と、
 アバターの住処であるガジェット **YoMuse Home** で構成されます。
 
