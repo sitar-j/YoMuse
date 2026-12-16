@@ -284,7 +284,41 @@ function splitSentences(text) {
 
 const recentReads = new Map(); // `${side}:${text}` -> timestamp of last enqueue
 
-function speakBubble(bubble, side) {
+// Auto-read fires the moment the streaming-done attribute flips, but the
+// final render can lag behind it: capturing the bubble text immediately
+// sometimes grabs a tail-truncated snapshot (the read-aloud then stops
+// mid-word near the end, while manual replay reads the full text).
+// Wait until the text stops changing before capturing it. Manual replay
+// stays immediate.
+function scheduleSettledSpeak(bubble, side) {
+  if (bubble.dataset.yomuseSettling) return;
+  bubble.dataset.yomuseSettling = 'true';
+  let last = cleanText(bubble);
+  let waited = 0;
+  const tick = () => {
+    if (!bubble.isConnected) {
+      delete bubble.dataset.yomuseSettling;
+      return;
+    }
+    const nowText = cleanText(bubble);
+    if (nowText !== last && waited < 3000) {
+      last = nowText;
+      waited += 350;
+      setTimeout(tick, 350);
+      return;
+    }
+    delete bubble.dataset.yomuseSettling;
+    if (settings.enabled === false || !settings.autoRead) {
+      bubble.dataset.yomuseRead = 'true';
+      return;
+    }
+    speakBubble(bubble, side);
+  };
+  setTimeout(tick, 350);
+}
+
+function speakBubble(bubble, side, auto = false) {
+  if (auto && side === 'agent') { scheduleSettledSpeak(bubble, side); return; }
   if (settings[side === 'user' ? 'userVoiceEnabled' : 'agentVoiceEnabled'] === false) return;
   if (side === 'agent' && !isStreamingDone(bubble)) return;
   const text = cleanText(bubble);
@@ -493,8 +527,12 @@ function attachButton(bubble, side) {
   btn.className = 'yomuse-btn';
   btn.textContent = '🔊';
   btn.title = chrome.i18n.getMessage(side === 'user' ? 'btnTitleUser' : 'btnTitleAgent') || 'YoMuse';
+  // Sit just outside the bubble so the button never covers message text:
+  // agent bubbles are left-aligned (button to their right), user bubbles
+  // are right-aligned (button to their left).
+  const sidePos = side === 'user' ? 'left:-14px' : 'right:-14px';
   btn.style.cssText = [
-    'position:absolute', 'top:6px', 'right:6px', 'z-index:10',
+    'position:absolute', 'top:6px', sidePos, 'z-index:10',
     'width:28px', 'height:28px', 'border-radius:999px', 'border:1px solid rgba(0,0,0,.15)',
     'background:rgba(255,255,255,.85)', 'cursor:pointer', 'font-size:14px', 'line-height:1',
     'opacity:.75',
@@ -563,7 +601,7 @@ function scan(root, initial) {
         // While the master switch is OFF, mark it read instead of speaking,
         // so turning back ON never dumps a backlog of missed replies.
         if (settings.enabled === false) bubble.dataset.yomuseRead = 'true';
-        else if (settings.autoRead) speakBubble(bubble, side);
+        else if (settings.autoRead) speakBubble(bubble, side, true);
       }
     } else if (firstSeen) {
       if (settings.stopOnSend !== false && Date.now() >= latchSuppressUntil) {
@@ -598,7 +636,7 @@ const observer = new MutationObserver((mutations) => {
           analyzeBubbleEmotion(bubble);
           forwardLinesMarker(bubble);
           if (settings.enabled === false) bubble.dataset.yomuseRead = 'true';
-          else if (settings.autoRead) speakBubble(bubble, 'agent');
+          else if (settings.autoRead) speakBubble(bubble, 'agent', true);
         }
       }
       continue;

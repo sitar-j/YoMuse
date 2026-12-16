@@ -49,7 +49,7 @@ HERE = (Path(sys.executable).resolve().parent
 CONFIG_PATH = HERE / "config.json"
 APP_NAME = "YoMuse"
 GADGET_NAME = "YoMuse Home"
-APP_VERSION = "1.00"
+APP_VERSION = "1.01"
 
 # Four layouts only: monitor orientation does not matter, the window
 # shape does. 2 columns (face right/left) or 2 rows (face top/bottom).

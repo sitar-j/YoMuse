@@ -1,4 +1,4 @@
-# YoMuse 1.00 インストール案内
+# YoMuse 1.01 インストール案内
 
 YoMuse は2つの部品で動きます。
 
@@ -47,7 +47,7 @@ YoMuse は2つの部品で動きます。
 
 ---
 
-# YoMuse 1.00 Installation (English)
+# YoMuse 1.01 Installation (English)
 
 YoMuse has two parts:
 
