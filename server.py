@@ -23,6 +23,7 @@ class StateHub:
         self.lock = threading.Lock()
         self.state = "idle"
         self.emotion = None
+        self.emotion_at = 0
         self.intensity = 0.0
         self.source = "init"
         self.chat_id = None
@@ -40,6 +41,7 @@ class StateHub:
 
     def snapshot(self):
         return {"state": self.state, "emotion": self.emotion,
+                "emotion_at": self.emotion_at,
                 "intensity": self.intensity, "source": self.source,
                 "chat_id": self.chat_id, "chat_title": self.chat_title,
                 "chat_url": self.chat_url,
@@ -53,8 +55,15 @@ class StateHub:
             if payload.get("state") in core.STATES:
                 self.state = payload["state"]
             emotion = payload.get("emotion")
-            if emotion in core.ALL_EMOTIONS:
+            try:
+                emotion_at = int(payload.get("emotion_at") or 0)
+            except (TypeError, ValueError):
+                emotion_at = 0
+            # Emotion is an event, not a state: only a newer detection
+            # replaces it, so heartbeats cannot keep an old face alive.
+            if emotion in core.ALL_EMOTIONS and emotion_at > self.emotion_at:
                 self.emotion = emotion
+                self.emotion_at = emotion_at
                 try:
                     self.intensity = max(0.0, min(1.0,
                                          float(payload.get("intensity", 0.5))))

@@ -18,6 +18,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
+import webbrowser
 from pathlib import Path
 
 from PySide6.QtCore import (QLocale, Qt, QStandardPaths, QTimer, Signal,
@@ -49,7 +51,7 @@ HERE = (Path(sys.executable).resolve().parent
 CONFIG_PATH = HERE / "config.json"
 APP_NAME = "YoMuse"
 GADGET_NAME = "YoMuse Home"
-APP_VERSION = "1.01"
+APP_VERSION = "1.02"
 
 # Four layouts only: monitor orientation does not matter, the window
 # shape does. 2 columns (face right/left) or 2 rows (face top/bottom).
@@ -272,6 +274,7 @@ class HubBridge(QObject):
     weather = Signal(object)
     chat_geometry = Signal(dict)
     chat_hwnd = Signal(object)
+    update_available = Signal(dict)
 
 
 def app_icon_path(cfg):
@@ -1973,6 +1976,18 @@ class SettingsDialog(QDialog):
             self.cfg.get("lines_frequency", "weekly20"))
         self.frequency.setCurrentIndex(idx)
         layout.addWidget(self.frequency)
+        interval_row = QHBoxLayout()
+        interval_row.addWidget(QLabel(tr("ひとこと表示間隔（秒）")))
+        self.line_interval = QSpinBox()
+        self.line_interval.setRange(15, 300)
+        try:
+            interval_sec = int(self.cfg.get("line_interval_sec", 30))
+        except (TypeError, ValueError):
+            interval_sec = 30
+        self.line_interval.setValue(max(15, min(300, interval_sec)))
+        interval_row.addWidget(self.line_interval)
+        interval_row.addStretch(1)
+        layout.addLayout(interval_row)
         self.mismatch_label = QLabel("")
         layout.addWidget(self.mismatch_label)
         self._update_mismatch()
@@ -2112,6 +2127,7 @@ class SettingsDialog(QDialog):
         self.cfg["emotion_detection"] = self.detection.isChecked()
         self.cfg["extra_enabled"] = self.extra.isChecked()
         self.cfg["lines_frequency"] = self.frequency.currentData()
+        self.cfg["line_interval_sec"] = self.line_interval.value()
         core.save_json(CONFIG_PATH, self.cfg)
         i18n.set_language(self.cfg.get("language", "system"),
                           QLocale.system().name())
@@ -3032,7 +3048,9 @@ class AvatarWindow(QMainWindow):
         self.state = "idle"
         self.emotion = cfg.get("base_emotion", "neutral")
         self.manual_until = 0
-        self.emotion_until = 0
+        self.chat_emotion_until = 0  # chat emotion lock expiry
+        self._last_emotion_at = 0
+        self._line_emotion = None    # current one-liner emotion (None=base)
         self.launched = []  # (app_cfg, Popen) we started ourselves
         self.setWindowTitle(GADGET_NAME)
         self._build_ui()
@@ -3058,7 +3076,13 @@ class AvatarWindow(QMainWindow):
         self.anim_timer.start(50)
         self.line_timer = QTimer(self)
         self.line_timer.timeout.connect(self.next_line)
-        self.line_timer.start(20000)
+        self.line_timer.start(self._line_interval_ms())
+        self._update_info = None
+        bridge.update_available.connect(self._on_update_available)
+        QTimer.singleShot(10000, self._check_update)
+        self.update_timer = QTimer(self)
+        self.update_timer.timeout.connect(self._check_update)
+        self.update_timer.start(24 * 60 * 60 * 1000)
         self.next_line()
         self._setup_tray()
 
@@ -3228,6 +3252,28 @@ class AvatarWindow(QMainWindow):
         card_layout.addLayout(cat_row)
         card_layout.addWidget(self.line_label)
         card_layout.addWidget(hint)
+        self.update_row = QWidget()
+        self.update_row.setStyleSheet("background:transparent;")
+        update_layout = QHBoxLayout(self.update_row)
+        update_layout.setContentsMargins(0, 4, 0, 0)
+        self.update_btn = QPushButton("")
+        self.update_btn.setStyleSheet(
+            f"QPushButton {{ border:1px solid {palette['accent2']};"
+            f" border-radius:12px; background:transparent;"
+            f" color:{palette['accent2']}; font-size:13px;"
+            " padding:4px 12px; text-align:left; }")
+        self.update_btn.clicked.connect(self._open_update)
+        update_close = QPushButton("×")
+        update_close.setToolTip(tr("この版の通知を閉じる"))
+        update_close.setStyleSheet(
+            "QPushButton { border:none; background:transparent;"
+            f" color:{palette['muted']}; font-size:16px; padding:2px 6px; }}")
+        update_close.clicked.connect(self._dismiss_update)
+        update_layout.addWidget(self.update_btn, 1)
+        update_layout.addWidget(update_close)
+        self.update_row.setVisible(False)
+        card_layout.addWidget(self.update_row)
+        self._refresh_update_row()
         card.mousePressEvent = lambda _e: self.next_line()
         card.setVisible(self._show_item("message"))
         layout.addWidget(card)
@@ -3428,6 +3474,19 @@ class AvatarWindow(QMainWindow):
         core.save_json(CONFIG_PATH, self.cfg)
 
     # -- emotion / state
+    def _line_interval_ms(self):
+        try:
+            sec = int(self.cfg.get("line_interval_sec", 30))
+        except (TypeError, ValueError):
+            sec = 30
+        return max(15, min(300, sec)) * 1000
+
+    def _apply_line_emotion(self):
+        """One-liner emotion wins unless a chat emotion is locked."""
+        if time.time() < self.chat_emotion_until:
+            return
+        self._set_emotion(self._line_emotion or self.base_emotion())
+
     def base_emotion(self):
         chat = self.cfg.get("chat_base_emotions", {}).get(self.hub.chat_id)
         if chat and chat.get("emotion") in self._available_emotions():
@@ -3479,15 +3538,23 @@ class AvatarWindow(QMainWindow):
         self.state = new_state
         now = time.time()
         detected = snap.get("emotion")
-        if detected and self.cfg.get("emotion_detection", True):
-            self.emotion_until = now + 30
+        try:
+            detected_at = int(snap.get("emotion_at") or 0)
+        except (TypeError, ValueError):
+            detected_at = 0
+        if (detected and detected_at > self._last_emotion_at
+                and self.cfg.get("emotion_detection", True)):
+            # New detection: lock the face for 10s. Heartbeats carrying
+            # the same detection must not extend the lock.
+            self._last_emotion_at = detected_at
+            self.chat_emotion_until = now + 10
             self._set_emotion(detected)
-        elif now >= self.emotion_until:
+        elif now >= self.chat_emotion_until:
             if self.state == "thinking" and not core.emotion_image_paths(
                     self.cfg, "thinking"):
                 self._set_emotion("focused")
             elif self.state == "idle":
-                self._set_emotion(self.base_emotion())
+                self._apply_line_emotion()
         self._update_status()
         self._refresh_face()
 
@@ -3652,10 +3719,16 @@ class AvatarWindow(QMainWindow):
                 text = random.choice(dynamic)
                 self.line_label.setText(text)
                 self._speak_line(text)
+                self._line_emotion = None
+                if self.state != "speaking":
+                    self._apply_line_emotion()
                 return
         line = self.store.pick(core.current_scene())
         if not line:
             self.line_label.setText(tr("（ひとことが未登録です）"))
+            self._line_emotion = None
+            if self.state != "speaking":
+                self._apply_line_emotion()
             return
         text = tr(line["text"]).replace("{name}", self.cfg["avatar_name"])
         self.line_label.setText(text)
@@ -3669,10 +3742,9 @@ class AvatarWindow(QMainWindow):
                 core.load_json(HERE / "dictionary.default.json", {}))
             detected, _ = core.score_emotions(text, dictionary)
             emotion = detected or "neutral"
+        self._line_emotion = emotion if emotion != "neutral" else None
         if self.state != "speaking":
-            self.emotion_until = time.time() + 20
-            self._set_emotion(
-                emotion if emotion != "neutral" else self.base_emotion())
+            self._apply_line_emotion()
 
     def _on_lines(self, report):
         # import itself happens in the server thread; here we only
@@ -3691,6 +3763,7 @@ class AvatarWindow(QMainWindow):
         geo = self.cfg.get("geometry")
         if geo:
             self.setGeometry(geo["x"], geo["y"], geo["w"], geo["h"])
+        self.line_timer.setInterval(self._line_interval_ms())
         self._build_ui()  # reflect layout / emotion buttons / title
         self._face_path = None
         self._face_emotion = None
@@ -3700,6 +3773,78 @@ class AvatarWindow(QMainWindow):
 
     def open_settings(self):
         SettingsDialog(self.cfg, self, self).exec()
+
+    # -- update notice (one-liner card)
+    @staticmethod
+    def _version_tuple(text):
+        parts = []
+        for chunk in str(text or "").strip().lstrip("vV").split("."):
+            digits = "".join(ch for ch in chunk if ch.isdigit())
+            parts.append(int(digits) if digits else 0)
+        return tuple(parts) or (0,)
+
+    def _check_update(self):
+        now = time.time()
+        try:
+            last = float(self.cfg.get("update_last_check", 0))
+        except (TypeError, ValueError):
+            last = 0
+        if now - last < 20 * 60 * 60:
+            return
+        self.cfg["update_last_check"] = now
+        core.save_json(CONFIG_PATH, self.cfg)
+
+        def work():
+            try:
+                req = urllib.request.Request(
+                    "https://api.github.com/repos/sitar-j/YoMuse"
+                    "/releases/latest",
+                    headers={"Accept": "application/vnd.github+json",
+                             "User-Agent": f"YoMuse/{APP_VERSION}"})
+                with urllib.request.urlopen(req, timeout=10) as res:
+                    data = json.loads(res.read().decode("utf-8"))
+                tag = str(data.get("tag_name") or "")
+                url = str(data.get("html_url") or "")
+                if (self._version_tuple(tag)
+                        > self._version_tuple(APP_VERSION)
+                        and url.startswith("https://github.com/")):
+                    self.bridge.update_available.emit(
+                        {"version": tag.lstrip("vV"), "url": url})
+            except Exception:
+                pass  # offline / rate limited: stay silent
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_update_available(self, info):
+        if info.get("version") == self.cfg.get("update_dismissed_version"):
+            return
+        self._update_info = info
+        self._refresh_update_row()
+
+    def _refresh_update_row(self):
+        row = getattr(self, "update_row", None)
+        if row is None:
+            return
+        info = getattr(self, "_update_info", None)
+        if info:
+            self.update_btn.setText(tr(
+                "YoMuse {version} が出てるよ（クリックで開く）",
+                version=info["version"]))
+            row.setVisible(True)
+        else:
+            row.setVisible(False)
+
+    def _open_update(self):
+        if self._update_info:
+            webbrowser.open(self._update_info["url"])
+
+    def _dismiss_update(self):
+        if self._update_info:
+            self.cfg["update_dismissed_version"] = \
+                self._update_info["version"]
+            core.save_json(CONFIG_PATH, self.cfg)
+        self._update_info = None
+        self._refresh_update_row()
 
     def _tick(self):
         now = time.localtime()
@@ -3711,8 +3856,11 @@ class AvatarWindow(QMainWindow):
         self.date_label.setText(
             time.strftime("%Y.%m.%d", now)
             + "  " + locale.dayName(now.tm_wday + 1, QLocale.LongFormat))
-        if time.time() >= self.emotion_until and self.state == "idle":
-            self._set_emotion(self.base_emotion())
+        if (self.chat_emotion_until
+                and time.time() >= self.chat_emotion_until
+                and self.state == "idle"):
+            self.chat_emotion_until = 0
+            self._apply_line_emotion()
 
     # -- simultaneous apps / chat window
     def launch_apps(self):

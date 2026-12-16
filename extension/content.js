@@ -749,7 +749,8 @@ function pushAvatarState() {
         chat_url: location.href,
         ...(currentEmotion && Date.now() - currentEmotion.at < 60000
           ? { emotion: currentEmotion.emotion,
-              intensity: currentEmotion.intensity } : {}),
+              intensity: currentEmotion.intensity,
+              emotion_at: currentEmotion.at } : {}),
       }),
     }).catch(() => {});
   } catch (e) { /* avatar server down: ignore */ }
