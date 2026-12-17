@@ -1,0 +1,44 @@
+{
+  "emotion_images": {
+    "afterglow": [],
+    "amae": [],
+    "anger": [
+      "anger.png"
+    ],
+    "aroused": [],
+    "begging": [],
+    "bored": [],
+    "confused": [],
+    "crying": [],
+    "determined": [],
+    "ecstasy": [],
+    "exasperated": [],
+    "focused": [],
+    "happy": [],
+    "jealous": [],
+    "joy": [
+      "joy.png"
+    ],
+    "love": [],
+    "neutral": [
+      "neutral.png"
+    ],
+    "pouting": [],
+    "relieved": [],
+    "sadness": [
+      "sadness.png"
+    ],
+    "shy": [],
+    "sleepy": [],
+    "smile": [
+      "smile.png"
+    ],
+    "smug": [],
+    "surprise": [],
+    "teasing": [],
+    "thinking": [
+      "thinking.png"
+    ],
+    "worried": []
+  }
+}

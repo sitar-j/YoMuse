@@ -42,7 +42,7 @@
 
 #### Avatar packs（アバターパック）
 
-- A folder (or zip extracted) containing `avatar-pack.json` and emotion images can be imported in bulk from Settings → Emotions & Images（`avatar-pack.json` と感情画像を含むフォルダを、設定→感情と画像からまとめて取り込めます）
+- A folder (or zip extracted) containing `avatar-pack.json` and emotion images can be imported in bulk from Settings → Emotions & Images（`avatar-pack.json` と感情画像を含むフォルダを、設定→感情と画像からまとめて取り込めます）。Sample template: [examples/avatar-pack](examples/avatar-pack)（サンプルはこちら）
 - Format: `{"emotion_images": {"neutral": ["neutral.png"], "joy": ["joy.png"]}}` — keys are emotion names, values are image file names relative to the json（キーは感情名、値はjsonからの相対パス）
 
 ### Tips（ヒント）
