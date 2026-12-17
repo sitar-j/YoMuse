@@ -54,7 +54,6 @@
 
 ### Known Issues（既知の問題）
 
-- Read-aloud may occasionally end mid-sentence; cause under investigation（読み上げが途中で終わることがあります。原因調査中）
 - One-liner auto-sync is best-effort and not guaranteed（ひとこと自動連携は100%を保証しません）
 - The emotion dictionary (`dictionary.default.json`) currently Japanese only. If you would like to help, please translate it into your language and share it via an Issue!（感情辞書 dictionary.default.json 現在日本語のみです。自国語への翻訳投稿をIssueで歓迎します）
 
