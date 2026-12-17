@@ -1,4 +1,4 @@
-# YoMuse（よむーず） 1.02
+# YoMuse（よむーず） 1.03
 
 - A Chromium extension that reads Muse (muse.ai) chats aloud — Muse's replies and your own messages, each with its own voice（Muse（muse.ai）のチャットを読み上げる Chromium 拡張。Muse の返信と自分の発言に、それぞれ別の声を設定できます）
 - YoMuse Home gadget integration — sends state and emotion labels (never chat text) to the local YoMuse Home app（YoMuse Home ガジェット連携 — 状態と感情ラベルだけをローカルの YoMuse Home へ送ります。本文は送りません）

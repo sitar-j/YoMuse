@@ -6,9 +6,11 @@ the prompt texts the app hands to the user for Muse.
 """
 import hashlib
 import json
+import math
 import random
 import sys
 import time
+import uuid
 from pathlib import Path
 
 HERE = (Path(sys.executable).resolve().parent
@@ -35,7 +37,22 @@ STATES = ["idle", "thinking", "speaking"]
 # only while Muse is thinking, falling back to the current face.
 STATE_IMAGE_STATES = ["thinking"]
 SCENES = ["any", "morning", "daytime", "evening", "night", "weekend"]
-CATEGORIES = ["base", "time", "season", "state", "weather"]
+CATEGORIES = ["base", "time", "season", "weather", "state"]
+# One-liner gate (1.03): a line belongs to exactly one category and,
+# outside "base", carries one or more of these conditions.  Picking
+# is a simple gate with no weighting -- a line is in the pool when
+# any of its conditions holds right now.  "base" is always in.
+CONDITION_OPTIONS = {
+    "base": [],
+    "time": ["morning", "daytime", "evening", "night", "weekend"],
+    "season": ["spring", "summer", "autumn", "winter"],
+    "weather": ["clear", "cloudy", "fog", "rain", "snow", "thunder",
+                "hot", "cold"],
+    "state": ["idle", "thinking", "speaking", "long_idle"],
+}
+# "long_idle" means idle continuously for at least this long.
+# It is only evaluated when a line is picked; nothing is scheduled.
+LONG_IDLE_SECONDS = 30 * 60
 
 FREQUENCY_PRESETS = {
     "weekly20": {"interval": "1週間", "count": 20, "label": "週1回・20件"},
@@ -258,8 +275,84 @@ def line_id(text):
     return hashlib.sha1(text.strip().encode("utf-8")).hexdigest()[:12]
 
 
+def new_line_id(existing=()):
+    """A fresh ID for a manually created row, before it has text.
+
+    Text-derived IDs are fine for normalized/imported lines, but every
+    blank editor row used to get line_id("") and keep it after typing,
+    so deleting one manual row could delete another.
+    """
+    taken = set(existing)
+    while True:
+        candidate = uuid.uuid4().hex[:12]
+        if candidate not in taken:
+            return candidate
+
+
+def _repair_duplicate_ids(lines):
+    """Make line IDs unique in place, deterministically.
+
+    IDs are only internal references (editor/card deletion, shuffle
+    bag, current line); import de-duplication uses text and the
+    separate seen_hashes list.  Locked lines claim their ID first,
+    then lines in file order.  Later duplicates get an ID derived
+    from the old ID and text (with a counter only if needed), so the
+    same file always repairs the same way and a repaired file is
+    stable on reload.
+    """
+    taken = set()
+    duplicates = []
+    for line in ([l for l in lines if l.get("locked")]
+                 + [l for l in lines if not l.get("locked")]):
+        lid = str(line.get("id") or line_id(str(line.get("text", ""))))
+        line["id"] = lid
+        if lid in taken:
+            duplicates.append(line)
+        else:
+            taken.add(lid)
+    for line in duplicates:
+        counter = 1
+        while True:
+            seed = (f"yomuse-duplicate\0{line['id']}\0"
+                    f"{line.get('text', '')}\0{counter}")
+            candidate = hashlib.sha1(seed.encode("utf-8")).hexdigest()[:12]
+            if candidate not in taken:
+                break
+            counter += 1
+        line["id"] = candidate
+        taken.add(candidate)
+    return lines
+
+
 def normalize_line(raw, extra_enabled=False):
-    """Validate one incoming line dict; return normalized or None."""
+    """Validate one incoming line dict; return normalized or None.
+
+    Normalized shape: id / text / emotion / category / conditions
+    (list) / scene / locked / enabled.  ``conditions`` is
+    authoritative; ``scene`` is kept only for the v1 file format and
+    is derived from it (a single time condition keeps that scene,
+    everything else is "any"), so callers editing a line must pass
+    category and conditions together rather than just a scene.
+
+    Backward compatibility, in order:
+
+    - A valid category with valid conditions wins as given.
+      Conditions are de-duplicated into CONDITION_OPTIONS order and
+      unknown values are dropped.  The one exception is a time list
+      containing "any": that is not a real restriction, so it falls
+      through to the scene rule below.
+    - Otherwise the old ``scene`` decides, which is exactly how the
+      line behaved before 1.03: a scene other than "any" becomes
+      time/[scene], and "any" (or missing/invalid) becomes base.
+      This covers v1 imports ({text, emotion, scene}, category
+      missing or "base") and pre-1.03 lines whose non-base category
+      was only a label and never gated anything -- those keep their
+      prior behaviour instead of turning into dead lines that no
+      condition can ever satisfy.
+
+    So a normalized non-base line always has at least one valid
+    condition, and a base line always has none.
+    """
     if not isinstance(raw, dict):
         return None
     text = str(raw.get("text", "")).strip()
@@ -275,12 +368,31 @@ def normalize_line(raw, extra_enabled=False):
     category = raw.get("category", "base")
     if category not in CATEGORIES:
         category = "base"
+    given = raw.get("conditions")
+    if isinstance(given, str):
+        given = [given]
+    elif not isinstance(given, (list, tuple, set)):
+        given = []
+    conditions = [option for option in CONDITION_OPTIONS[category]
+                  if option in given]
+    if category == "time" and "any" in given:
+        conditions = []
+    if not conditions:
+        # Base, empty/invalid conditions, or an old decorative
+        # category: fall back to what the scene always meant.
+        if scene != "any":
+            category, conditions = "time", [scene]
+        else:
+            category, conditions = "base", []
     return {
         "id": raw.get("id") or line_id(text),
         "text": text,
         "emotion": emotion,
-        "scene": scene,
         "category": category,
+        "conditions": conditions,
+        "scene": (conditions[0]
+                  if category == "time" and len(conditions) == 1
+                  else "any"),
         "locked": bool(raw.get("locked", False)),
         "enabled": bool(raw.get("enabled", True)),
     }
@@ -296,10 +408,12 @@ class LinesStore:
         if not data.get("lines"):
             data = load_json(HERE / "lines.default.json",
                              {"version": 1, "lines": []})
-        self.lines = [l for l in (normalize_line(x, extra_enabled)
-                                  for x in data.get("lines", [])) if l]
+        self.lines = _repair_duplicate_ids(
+            [l for l in (normalize_line(x, extra_enabled)
+                         for x in data.get("lines", [])) if l])
         self.seen_hashes = list(data.get("seen_hashes", []))
         self._bag = []
+        self._bag_cycle = set()
         self._last_id = None
 
     def save(self):
@@ -308,6 +422,7 @@ class LinesStore:
 
     def _reset_bag(self):
         self._bag = []
+        self._bag_cycle = set()
 
     def add(self, raw):
         line = normalize_line(raw, self.extra_enabled)
@@ -316,7 +431,23 @@ class LinesStore:
         if any(l["text"] == line["text"] for l in self.lines):
             return None  # duplicate
         self.lines.append(line)
+        _repair_duplicate_ids(self.lines)
         self._reset_bag()
+        return line
+
+    def add_blank(self):
+        """Append a blank editor row with its own stable ID.
+
+        Blank rows are never eligible for display (see
+        line_eligible) and normalize_line drops them on load, so an
+        unfinished row does not survive a restart; keeping it in
+        memory lets the editor finish the row it just created.
+        """
+        line = {"id": new_line_id(l["id"] for l in self.lines),
+                "text": "", "category": "base", "emotion": "neutral",
+                "scene": "any", "conditions": [], "locked": False,
+                "enabled": True}
+        self.lines.append(line)
         return line
 
     def update(self, lid, raw):
@@ -324,8 +455,22 @@ class LinesStore:
             if l["id"] == lid:
                 if l["locked"]:
                     return False
-                new = normalize_line({**l, **raw, "id": lid},
-                                     self.extra_enabled)
+                merged = {**l, **raw, "id": lid}
+                # Gate fields must not leak across an edit: without
+                # this, turning a morning line into base would merge
+                # the old scene back in and normalize_line would
+                # faithfully restore the morning gate.  Whichever of
+                # conditions / scene the caller sent decides; a bare
+                # category change starts from no conditions.
+                if "conditions" in raw and "scene" not in raw:
+                    merged["scene"] = "any"
+                elif "scene" in raw and "conditions" not in raw:
+                    merged["conditions"] = []
+                elif (raw.get("category", l["category"]) != l["category"]
+                        and "conditions" not in raw
+                        and "scene" not in raw):
+                    merged["conditions"], merged["scene"] = [], "any"
+                new = normalize_line(merged, self.extra_enabled)
                 if not new:
                     return False
                 new["locked"] = l["locked"]
@@ -379,29 +524,75 @@ class LinesStore:
                 self.lines.append(line)
                 existing.add(line["text"])
                 report["added"] += 1
+        _repair_duplicate_ids(self.lines)
         self._reset_bag()
         return report
 
-    def pick(self, scene="any", rng=None):
-        rng = rng or random
-        pool = [l for l in self.lines if l["enabled"] and
-                (l["scene"] in ("any", scene))]
-        if not pool:
-            pool = [l for l in self.lines if l["enabled"]]
+    def pick(self, context=None, rng=None):
+        """Pick one eligible line from the shuffle bag, or None.
+
+        ``context`` is a line_context() dict.  Two older call shapes
+        still work:
+
+        - None: the context right now, with no weather data and the
+          app assumed idle (no long_idle, since nothing says how
+          long it has been idle).
+        - A scene string, as pre-1.03 callers passed: that scene,
+          plus the current season (the clock knows it either way),
+          but no weather and no state -- a caller that only told us
+          the scene has not told us it is raining or that the app is
+          idle, so weather/state lines stay out rather than being
+          guessed at.  An unknown scene counts as "any".
+
+        The gate is applied at pick time and there is no fallback:
+        when nothing is eligible this returns None instead of showing
+        a line whose condition does not hold.  (Pre-1.03 pick fell
+        back to any enabled line; that is the behaviour 1.03 drops,
+        so callers must handle None.)  Bag entries that are stale or
+        no longer eligible are discarded.  Lines that have just
+        become eligible join the current bag at random positions,
+        so a rain or thinking line need not wait for a refill; the
+        bag refills from the current pool when none of it is left.
+        """
+        if context is None:
+            context = line_context()
+        elif isinstance(context, str):
+            context = {"scene": context if context in SCENES else "any",
+                       "season": current_season(),
+                       "weather": set(), "states": set()}
+        elif not isinstance(context, dict):
+            raise TypeError(
+                "pick context must be a line_context() dict, a scene "
+                f"string, or None, not {type(context).__name__}")
+        rng = random if rng is None else rng
+        pool = [l for l in self.lines if line_eligible(l, context)]
         if not pool:
             return None
+        by_id = {l["id"]: l for l in pool}
+        # Prune before deciding the bag is empty: a bag holding only
+        # lines that just stopped being eligible (the rain cleared)
+        # must refill from today's pool, not come back empty.
+        self._bag = [lid for lid in self._bag if lid in by_id]
         if not self._bag:
             self._bag = [l["id"] for l in pool]
+            self._bag_cycle = set(self._bag)
             rng.shuffle(self._bag)
             if len(self._bag) > 1 and self._bag[-1] == self._last_id:
                 self._bag[-1], self._bag[0] = self._bag[0], self._bag[-1]
-        by_id = {l["id"]: l for l in pool}
-        while self._bag:
-            lid = self._bag.pop()
-            if lid in by_id:
-                self._last_id = lid
-                return by_id[lid]
-        return self.pick(scene, rng)
+        else:
+            # A line whose condition has just started holding (rain,
+            # thinking, long_idle) joins this cycle now.  Lines
+            # already shown in the cycle stay out until the refill,
+            # even if they stopped and started being eligible.
+            self._bag_cycle.update(self._bag)
+            newly = [l["id"] for l in pool
+                     if l["id"] not in self._bag_cycle]
+            rng.shuffle(newly)
+            for lid in newly:
+                self._bag.insert(rng.randrange(len(self._bag) + 1), lid)
+                self._bag_cycle.add(lid)
+        self._last_id = self._bag.pop()
+        return by_id[self._last_id]
 
 
 def current_scene(now=None):
@@ -420,6 +611,149 @@ def current_scene(now=None):
     else:
         base = "night"
     return "weekend" if weekend and base == "daytime" else base
+
+
+def current_season(now=None):
+    """Season for an epoch time (default: now), by local month.
+
+    Spring Mar-May, summer Jun-Aug, autumn Sep-Nov, winter Dec-Feb.
+    """
+    month = time.localtime(now).tm_mon
+    if 3 <= month <= 5:
+        return "spring"
+    if 6 <= month <= 8:
+        return "summer"
+    if 9 <= month <= 11:
+        return "autumn"
+    return "winter"
+
+
+# Open-Meteo weather_code -> gate condition.  Covers every code in
+# WEATHER_CODES below, plus the standard snow codes it does not label
+# (77 snow grains, 85/86 snow showers).  Freezing drizzle/rain
+# (56/57/66/67) is deliberately unmapped: it is in neither the frozen
+# 1.03 table nor WEATHER_CODES, so such a day gates on temperature
+# only.
+_WEATHER_CODE_CONDITIONS = {
+    **{code: "clear" for code in (0, 1)},
+    **{code: "cloudy" for code in (2, 3)},
+    **{code: "fog" for code in (45, 48)},
+    **{code: "rain" for code in (51, 53, 55, 61, 63, 65, 80, 81, 82)},
+    **{code: "snow" for code in (71, 73, 75, 77, 85, 86)},
+    **{code: "thunder" for code in (95, 96, 99)},
+}
+HOT_TEMP = 30.0
+COLD_TEMP = 5.0
+
+
+def _is_number(value):
+    return (isinstance(value, (int, float))
+            and not isinstance(value, bool) and math.isfinite(value))
+
+
+def weather_conditions(data):
+    """Gate conditions for a fetch_weather() dict, as a set.
+
+    The weather code gives at most one of clear/cloudy/fog/rain/
+    snow/thunder; temperature adds "hot" (>= 30) or "cold" (<= 5)
+    on top, so a hot clear day is {"clear", "hot"}.  Missing or
+    unusable data yields an empty set, which keeps every weather
+    line out of the pool instead of guessing.  The two fields are
+    judged separately, so an unknown code still lets a real
+    temperature count.
+    """
+    if not isinstance(data, dict):
+        return set()
+    conditions = set()
+    code = data.get("code")
+    if _is_number(code) and code in _WEATHER_CODE_CONDITIONS:
+        conditions.add(_WEATHER_CODE_CONDITIONS[code])
+    temp = data.get("temp")
+    if _is_number(temp):
+        if temp >= HOT_TEMP:
+            conditions.add("hot")
+        elif temp <= COLD_TEMP:
+            conditions.add("cold")
+    return conditions
+
+
+def line_context(now=None, weather=None, state="idle", state_since=None):
+    """What holds right now, for line_eligible() / LinesStore.pick().
+
+    ``now`` and ``state_since`` are epoch seconds (time.time()), the
+    same convention as current_scene(); ``weather`` is a
+    fetch_weather() dict or None.  Returns:
+
+        {"scene": str, "season": str, "weather": set,
+         "states": set, "state": str or None}
+
+    "states" is a set because long_idle does not replace idle: idle
+    continuously for LONG_IDLE_SECONDS or more gives
+    {"idle", "long_idle"}, so plain idle lines stay in the pool.
+    Without a usable ``state_since`` long_idle is never claimed, and
+    an unknown state gives an empty set rather than pretending to be
+    idle.  Passing state="long_idle" directly is accepted and means
+    idle plus long_idle.
+
+    The scene is current_scene() unchanged, so "weekend" is still
+    only weekend daytime -- a Saturday morning is "morning".
+    """
+    if now is None:
+        now = time.time()
+    if state == "long_idle":
+        state, states = "idle", {"idle", "long_idle"}
+    elif state in STATES:
+        states = {state}
+        if (state == "idle" and _is_number(state_since)
+                and now - state_since >= LONG_IDLE_SECONDS):
+            states.add("long_idle")
+    else:
+        state, states = None, set()
+    return {"scene": current_scene(now),
+            "season": current_season(now),
+            "weather": weather_conditions(weather),
+            "states": states,
+            "state": state}
+
+
+def line_eligible(line, context):
+    """True when a normalized line may be shown in this context.
+
+    ``enabled`` is part of the answer: a disabled line is never
+    eligible, so pick() and any UI preview agree.  (A missing
+    ``enabled`` counts as enabled, as in normalize_line.)  Base lines
+    always pass; every other category needs at least one of its
+    conditions to hold, so a context that says nothing about the
+    weather keeps weather lines out.  Lines are expected normalized
+    -- a non-base line with no conditions, or an unknown category,
+    is simply never eligible rather than being repaired here.
+    """
+    if (not isinstance(line, dict) or not line.get("enabled", True)
+            or not str(line.get("text", "")).strip()):
+        return False
+    category = line.get("category", "base")
+    if category == "base":
+        return True
+    context = context if isinstance(context, dict) else {}
+    conditions = line.get("conditions")
+    if not isinstance(conditions, (list, tuple, set)):
+        return False
+    conditions = {c for c in conditions if isinstance(c, str)}
+    if category == "time":
+        return context.get("scene") in conditions
+    if category == "season":
+        return context.get("season") in conditions
+    if category in ("weather", "state"):
+        holding = context.get("weather" if category == "weather"
+                              else "states")
+        if isinstance(holding, str):
+            holding = {holding}
+        elif isinstance(holding, (list, tuple, set)):
+            holding = {c for c in holding if isinstance(c, str)}
+        else:
+            holding = set()
+        return bool(conditions & holding)
+    return False
 
 
 # ------------------------------------------------------- emotion scoring

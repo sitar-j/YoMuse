@@ -40,10 +40,12 @@ class FaceCanvas(QWidget):
         self._active_transition = "crossfade"
         self._current = QPixmap()
         self._previous = QPixmap()
+        self._previous_state = None  # outgoing image's transform state
         self._transition_start = 0.0
         self._image_start = time.time()
         self._pattern = "linear"
         self._direction = (random.uniform(-1, 1), random.uniform(-1, 1))
+        self._motion_started = False
         self.bob_scale = 1.0
         self.bob_dy = 0.0
         self.placeholder = ""
@@ -73,6 +75,7 @@ class FaceCanvas(QWidget):
         pix = QPixmap(path) if path else QPixmap()
         if pix.isNull():
             self._previous = QPixmap()
+            self._previous_state = None
             self._current = QPixmap()
             self.update()
             return
@@ -82,9 +85,15 @@ class FaceCanvas(QWidget):
                 or list(self.transition_effects)
             self._active_transition = random.choice(candidates)
             self._previous = self._current
+            # Snapshot before the new image's start time / pattern /
+            # direction replace the live ones below, so the outgoing
+            # image keeps its own transform through the transition
+            # instead of warping to the incoming image's.
+            self._previous_state = self._transform_state()
             self._transition_start = time.time()
         else:
             self._previous = QPixmap()
+            self._previous_state = None
         self._current = pix
         # Animated GIF/WebP: QMovie supplies each frame; the existing
         # breathing/Ken Burns/bob/transition painting applies on top.
@@ -97,11 +106,21 @@ class FaceCanvas(QWidget):
                 movie.start()
             else:
                 movie.deleteLater()
-        self._image_start = time.time()
-        candidates = [p for p in self.ken_patterns if p != self._pattern] \
-            or list(self.ken_patterns or KEN_BURNS_PATTERNS)
-        self._pattern = random.choice(candidates)
-        self._direction = (random.uniform(-1, 1), random.uniform(-1, 1))
+        if not self._motion_started:
+            # Start the Ken Burns clock once. It is deliberately NOT
+            # reset on later image changes: keeping the outgoing
+            # image's snapshot fixed was not enough, because the
+            # incoming image restarted at its pattern's t=0 crop and
+            # the crossfade still jumped/warped to that crop (and
+            # instant thinking/speaking changes jumped outright).
+            # One continuous clock/pattern/direction gives both
+            # images the same transform through every change.
+            self._image_start = time.time()
+            self._pattern = random.choice(
+                list(self.ken_patterns or KEN_BURNS_PATTERNS))
+            self._direction = (random.uniform(-1, 1),
+                               random.uniform(-1, 1))
+            self._motion_started = True
         self.update()
 
     def configure(self, cfg):
@@ -115,6 +134,8 @@ class FaceCanvas(QWidget):
         self.ken_patterns = [p for p in patterns
                              if p in KEN_BURNS_PATTERNS] \
             or list(KEN_BURNS_PATTERNS)
+        if self._pattern not in self.ken_patterns:
+            self._pattern = self.ken_patterns[0]
         tr = cfg.get("transition", {})
         effects = tr.get("effects")
         if not isinstance(effects, list):
@@ -125,15 +146,28 @@ class FaceCanvas(QWidget):
         self.transition_ms = tr.get("duration_ms", 200)
 
     # ------------------------------------------------------- motion
-    def _ken_transform(self, t):
+    def _transform_state(self):
+        """Snapshot everything that places the live image, so an
+        outgoing image can keep its exact transform through a
+        transition. Breathing phase (wall clock) and the speaking
+        bob are deliberately not in here: both are global, so the
+        outgoing and incoming images share them."""
+        return {"image_start": self._image_start,
+                "pattern": self._pattern,
+                "direction": self._direction,
+                "motion": self.motion,
+                "ken_intensity": self.ken_intensity,
+                "fit_mode": self.fit_mode}
+
+    def _ken_transform(self, t, state):
         """Return (scale, dx_ratio, dy_ratio) at cycle position t 0..1."""
-        if self.motion != "ken_burns":
+        if state["motion"] != "ken_burns":
             return 1.0, 0.0, 0.0
-        amp = 0.02 + self.ken_intensity * 0.012   # zoom amount
-        pan = 0.008 + self.ken_intensity * 0.006  # pan amount
+        amp = 0.02 + state["ken_intensity"] * 0.012   # zoom amount
+        pan = 0.008 + state["ken_intensity"] * 0.006  # pan amount
         e = _ease(t)
-        dx, dy = self._direction
-        pattern = self._pattern
+        dx, dy = state["direction"]
+        pattern = state["pattern"]
         if pattern == "arc":
             angle = e * math.pi
             return (1.0 + amp * math.sin(angle),
@@ -159,29 +193,50 @@ class FaceCanvas(QWidget):
         return scale, pan * (e - 0.5) * dx, pan * (e - 0.5) * dy
 
     def _draw_pixmap(self, painter, pix, rect, opacity=1.0,
-                     extra_scale=1.0, offset_x=0.0):
+                     extra_scale=1.0, offset_x=0.0, state=None):
         if pix.isNull():
             return
+        if state is None:  # live image; outgoing one passes its snapshot
+            state = self._transform_state()
         cycle = 24.0  # seconds per Ken Burns cycle, ping-pong
-        elapsed = time.time() - self._image_start
+        now = time.time()
+        elapsed = now - state["image_start"]
         phase = (elapsed % (cycle * 2)) / cycle
         t = phase if phase <= 1.0 else 2.0 - phase
-        scale, dx, dy = self._ken_transform(t)
-        if self.motion == "breathing":
+        scale, dx, dy = self._ken_transform(t, state)
+        if state["motion"] == "breathing":
             # Original avatar-page motion: a slow, subtle 8-second breath.
             breath = 0.5 - 0.5 * math.cos(
-                (time.time() % 8.0) / 8.0 * 2 * math.pi)
+                (now % 8.0) / 8.0 * 2 * math.pi)
             scale *= 1.0 + 0.012 * breath
             dy -= 0.004 * breath
         scale *= self.bob_scale * extra_scale
         w, h = rect.width(), rect.height()
-        if self.fit_mode == "letterbox":
-            base = min(w / pix.width(), h / pix.height())
-        else:  # pan_scan: fill, crop overflow
+        pan_scan = state["fit_mode"] != "letterbox"
+        if pan_scan:  # fill, crop overflow
             base = max(w / pix.width(), h / pix.height())
+        else:
+            base = min(w / pix.width(), h / pix.height())
         dw, dh = pix.width() * base * scale, pix.height() * base * scale
-        x = rect.x() + (w - dw) / 2 + dx * w + offset_x
+        if pan_scan:
+            # Never smaller than the frame, whatever the combined
+            # motion/bob/transition scale came to (normally a no-op:
+            # every factor is >= 1).
+            cover = max(1.0, w / dw, h / dh)
+            dw, dh = dw * cover, dh * cover
+        x = rect.x() + (w - dw) / 2 + dx * w
         y = rect.y() + (h - dh) / 2 + dy * h + self.bob_dy * h
+        if pan_scan:
+            # Pan, breathing dy and bob can ask for more travel than
+            # the current zoom's overflow allows (e.g. edge_scan pans
+            # 1.5x the pan amount against half the zoom overflow), so
+            # stop at the frame edge instead of showing background.
+            # dw >= w and dh >= h above, so each interval is valid.
+            x = max(rect.x() + w - dw, min(rect.x(), x))
+            y = max(rect.y() + h - dh, min(rect.y(), y))
+        # Transition offset goes on after the clamp: slide must still
+        # carry the images in and out of the frame.
+        x += offset_x
         painter.save()
         painter.setOpacity(max(0.0, min(1.0, opacity)))
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
@@ -213,21 +268,25 @@ class FaceCanvas(QWidget):
                 / self.transition_ms
             if progress >= 1.0:
                 self._previous = QPixmap()
+                self._previous_state = None
                 progress = 1.0
         e = _ease(progress)
 
         if self._previous.isNull() or progress >= 1.0:
             self._draw_pixmap(painter, self._current, rect)
         elif effect == "crossfade":
-            self._draw_pixmap(painter, self._previous, rect, 1.0 - e)
+            self._draw_pixmap(painter, self._previous, rect, 1.0 - e,
+                              state=self._previous_state)
             self._draw_pixmap(painter, self._current, rect, e)
         elif effect == "zoom":
             self._draw_pixmap(painter, self._previous, rect, 1.0 - e,
-                              extra_scale=1.0 + 0.15 * e)
+                              extra_scale=1.0 + 0.15 * e,
+                              state=self._previous_state)
             self._draw_pixmap(painter, self._current, rect, e,
                               extra_scale=1.15 - 0.15 * e)
         elif effect == "wipe":
-            self._draw_pixmap(painter, self._previous, rect)
+            self._draw_pixmap(painter, self._previous, rect,
+                              state=self._previous_state)
             painter.save()
             painter.setClipRect(QRectF(rect.x(), rect.y(),
                                        rect.width() * e, rect.height()))
@@ -235,11 +294,13 @@ class FaceCanvas(QWidget):
             painter.restore()
         elif effect == "slide":
             self._draw_pixmap(painter, self._previous, rect,
-                              offset_x=-rect.width() * e)
+                              offset_x=-rect.width() * e,
+                              state=self._previous_state)
             self._draw_pixmap(painter, self._current, rect,
                               offset_x=rect.width() * (1.0 - e))
         elif effect == "grid":
-            self._draw_pixmap(painter, self._previous, rect)
+            self._draw_pixmap(painter, self._previous, rect,
+                              state=self._previous_state)
             cols, rows = 6, 8
             cw, ch = rect.width() / cols, rect.height() / rows
             for r in range(rows):
@@ -255,7 +316,8 @@ class FaceCanvas(QWidget):
                     self._draw_pixmap(painter, self._current, rect)
                     painter.restore()
         elif effect == "shutter":
-            self._draw_pixmap(painter, self._previous, rect)
+            self._draw_pixmap(painter, self._previous, rect,
+                              state=self._previous_state)
             bands = 8
             bh = rect.height() / bands
             for i in range(bands):
@@ -266,7 +328,8 @@ class FaceCanvas(QWidget):
                 painter.restore()
         elif effect == "fade_black":
             if progress < 0.5:
-                self._draw_pixmap(painter, self._previous, rect)
+                self._draw_pixmap(painter, self._previous, rect,
+                                  state=self._previous_state)
                 painter.fillRect(rect, QColor(0, 0, 0, int(255 * progress * 2)))
             else:
                 self._draw_pixmap(painter, self._current, rect)

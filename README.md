@@ -32,6 +32,7 @@
 - 5 standard emotions + 22 extra emotions, opt-in（標準5感情＋Extra22感情、Extraは任意で有効化）
 - Emotion analysis runs inside the extension; only emotion labels reach the gadget（感情解析は拡張内で行い、ガジェットへは感情ラベルだけ送ります。本文は送りません）
 - One-liners with manual editing, locking, JSON import, and weather（ひとこと：手動編集、ロック、JSONインポート、天気連携）
+- One-liner categories act as display conditions (multiple selections allowed): `base` anytime, `time` by time of day (morning/daytime/evening/night/weekend), `season` by season, `weather` by current weather (clear/cloudy/fog/rain/snow/thunder/hot/cold), `state` by avatar state (idle/thinking/speaking/long_idle). A line whose condition does not match simply does not appear.（ひとことのカテゴリは表示条件です。複数選択可。base=いつでも、time=時間帯、season=季節、weather=今の天気、state=アバターの状態。条件に合わない文面は表示されません）
 - Simultaneous-launch helper for voice engines（音声エンジン等の同時起動）
 - Chat restart resuming the last open chat（最後に開いていたチャットを再開するチャット再起動）
 - UI languages: Japanese, English, Korean, Simplified/Traditional Chinese, French, Spanish, German, Portuguese, Italian（UI言語10種）
@@ -55,7 +56,6 @@
 ### Known Issues（既知の問題）
 
 - One-liner auto-sync is best-effort and not guaranteed（ひとこと自動連携は100%を保証しません）
-- The one-liner category setting (base / time / season / state / weather) is not functional yet; it is stored but does not affect selection. Planned for a future release.（ひとことのカテゴリ設定は現時点で機能していません。保存はされますが抽選には影響しません。後日実装予定です）
 - The emotion dictionary (`dictionary.default.json`) currently Japanese only. If you would like to help, please translate it into your language and share it via an Issue!（感情辞書 dictionary.default.json 現在日本語のみです。自国語への翻訳投稿をIssueで歓迎します）
 
 ### License（ライセンス）

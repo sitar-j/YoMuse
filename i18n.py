@@ -787,3 +787,13 @@ TRANSLATIONS.setdefault('en', {}).update({
     'アバター画像は image フォルダに感情ごとに置いてもいいよ':
         'Avatar images can also be placed in the image folder, per emotion.',
 })
+
+# One-liner category conditions (1.03).
+TRANSLATIONS.setdefault('en', {}).update({
+    '条件': 'Conditions',
+    '選んだ条件のどれかに合う時だけ表示します。':
+        'Shown only when one of the selected conditions matches.',
+    'このひとことを削除': 'Delete this one-liner',
+    '（今の条件に合うひとことがありません）':
+        '(No one-liner matches the current conditions)',
+})

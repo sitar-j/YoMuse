@@ -51,7 +51,7 @@ HERE = (Path(sys.executable).resolve().parent
 CONFIG_PATH = HERE / "config.json"
 APP_NAME = "YoMuse"
 GADGET_NAME = "YoMuse Home"
-APP_VERSION = "1.02"
+APP_VERSION = "1.03"
 
 # Four layouts only: monitor orientation does not matter, the window
 # shape does. 2 columns (face right/left) or 2 rows (face top/bottom).
@@ -140,9 +140,34 @@ def theme_palette(cfg):
 def ensure_indicator_icons():
     check = HERE / "indicator-check.png"
     dot = HERE / "indicator-dot.png"
+    arrows = {name: HERE / f"indicator-{name}.png" for name in
+              ("arrow-down-dark", "arrow-up-dark",
+               "arrow-down-light", "arrow-up-light")}
+    if check.exists() and dot.exists() and all(
+            a.exists() for a in arrows.values()):
+        return
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QImage, QPainter, QPen, QPolygonF
+    # Real triangle images: the stylesheet border-triangle trick
+    # renders as a solid square on some Windows/Qt combinations.
+    for name, path in arrows.items():
+        if path.exists():
+            continue
+        color = "#4fd8e8" if name.endswith("dark") else "#087f96"
+        img = QImage(24, 16, QImage.Format_ARGB32)
+        img.fill(Qt.transparent)
+        painter = QPainter(img)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setBrush(QColor(color)); painter.setPen(Qt.NoPen)
+        if "down" in name:
+            points = [QPointF(3, 4), QPointF(21, 4), QPointF(12, 13)]
+        else:
+            points = [QPointF(3, 12), QPointF(21, 12), QPointF(12, 3)]
+        painter.drawPolygon(QPolygonF(points))
+        painter.end()
+        img.save(str(path))
     if check.exists() and dot.exists():
         return
-    from PySide6.QtGui import QImage, QPainter, QPen
     img = QImage(36, 36, QImage.Format_ARGB32)
     img.fill(Qt.transparent)
     painter = QPainter(img)
@@ -167,6 +192,9 @@ def app_stylesheet(cfg):
     c = theme_palette(cfg)
     check_icon = (HERE / "indicator-check.png").as_posix()
     dot_icon = (HERE / "indicator-dot.png").as_posix()
+    _theme = resolved_theme(cfg)
+    arrow_down = (HERE / f"indicator-arrow-down-{_theme}.png").as_posix()
+    arrow_up = (HERE / f"indicator-arrow-up-{_theme}.png").as_posix()
     return f"""
         QWidget {{ background:{c['bg']}; color:{c['text']}; font-size:13px; }}
         QPushButton {{ background:{c['surface2']}; color:{c['text']};
@@ -196,15 +224,9 @@ def app_stylesheet(cfg):
         QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
             background:{c['hover']}; }}
         QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
-            image:none; width:0; height:0;
-            border-left:5px solid transparent;
-            border-right:5px solid transparent;
-            border-bottom:7px solid {c['accent2']}; }}
+            image:url("{arrow_up}"); width:10px; height:7px; }}
         QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
-            image:none; width:0; height:0;
-            border-left:5px solid transparent;
-            border-right:5px solid transparent;
-            border-top:7px solid {c['accent2']}; }}
+            image:url("{arrow_down}"); width:10px; height:7px; }}
         QCheckBox, QRadioButton {{ background:transparent; color:{c['text']};
                                    spacing:8px; padding:3px 2px; }}
         QCheckBox::indicator, QRadioButton::indicator {{
@@ -235,10 +257,8 @@ def app_stylesheet(cfg):
                                 border-left:1px solid {c['border']};
                                 border-top-right-radius:6px;
                                 border-bottom-right-radius:6px; }}
-        QComboBox::down-arrow {{ image:none; width:0; height:0;
-                                 border-left:5px solid transparent;
-                                 border-right:5px solid transparent;
-                                 border-top:7px solid {c['accent2']}; }}
+        QComboBox::down-arrow {{ image:url("{arrow_down}");
+                                 width:12px; height:8px; }}
         QListWidget::item:selected {{ background:{c['accent']};
                                       color:#ffffff; }}
         QGroupBox {{ border:1px solid {c['border']}; border-radius:10px;
@@ -373,10 +393,10 @@ class LinesEditor(QDialog):
         layout = QVBoxLayout(self)
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(
-            [tr("本文"), tr("カテゴリ"), tr("感情"), "scene", tr("ロック"), tr("有効"), ""])
+            [tr("本文"), tr("カテゴリ"), tr("感情"), tr("条件"), tr("ロック"), tr("有効"), ""])
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.Stretch)
-        for col, width in [(1, 90), (2, 90), (3, 90), (4, 48), (5, 48), (6, 40)]:
+        for col, width in [(1, 100), (2, 90), (3, 190), (4, 48), (5, 48), (6, 40)]:
             self.table.setColumnWidth(col, width)
         self.table.itemChanged.connect(self._cell_changed)
         layout.addWidget(self.table)
@@ -412,7 +432,7 @@ class LinesEditor(QDialog):
         for i, line in enumerate(self.store.lines):
             values = [line["text"], line["category"],
                       emotion_label(line["emotion"]),
-                      line["scene"], "", ""]
+                      ", ".join(line.get("conditions") or []), "", ""]
             for j, v in enumerate(values):
                 item = QTableWidgetItem(v)
                 if j != 0 or line["locked"]:
@@ -435,16 +455,23 @@ class LinesEditor(QDialog):
             check.toggled.connect(
                 lambda on, r=i: self._enabled_checked(r, on))
             self.table.setCellWidget(i, 5, holder)
-            for col, options, current in [
-                    (1, core.CATEGORIES, line["category"]),
-                    (3, core.SCENES, line["scene"])]:
-                combo = QComboBox()
-                combo.addItems(options)
-                combo.setCurrentText(current)
-                combo.setEnabled(not line["locked"])
-                combo.currentTextChanged.connect(
-                    lambda value, r=i, c=col: self._combo_changed(r, c, value))
-                self.table.setCellWidget(i, col, combo)
+            combo = QComboBox()
+            combo.addItems(core.CATEGORIES)
+            combo.setCurrentText(line["category"])
+            combo.setEnabled(not line["locked"])
+            combo.currentTextChanged.connect(
+                lambda value, r=i: self._category_changed(r, value))
+            self.table.setCellWidget(i, 1, combo)
+            conditions = line.get("conditions") or []
+            cond_btn = QPushButton(
+                "—" if line["category"] == "base"
+                else ", ".join(conditions) + "  ▾")
+            cond_btn.setToolTip(", ".join(conditions))
+            cond_btn.setEnabled(
+                not line["locked"] and line["category"] != "base")
+            cond_btn.clicked.connect(
+                lambda _=False, r=i: self._conditions_dialog(r))
+            self.table.setCellWidget(i, 3, cond_btn)
             emotions = core.EMOTIONS + (core.EXTRA_EMOTIONS
                                         if self.cfg.get("extra_enabled") else [])
             combo = QComboBox()
@@ -485,9 +512,64 @@ class LinesEditor(QDialog):
         line = self.store.lines[row]
         if line["locked"]:
             return
-        key = {1: "category", 2: "emotion", 3: "scene"}[col]
-        line[key] = value
-        self.store.save()
+        if col == 2:
+            line["emotion"] = value
+            self.store.save()
+
+    def _category_changed(self, row, value):
+        if not (0 <= row < len(self.store.lines)):
+            return
+        line = self.store.lines[row]
+        if line["locked"] or value not in core.CATEGORIES:
+            return
+        line["category"] = value
+        options = core.CONDITION_OPTIONS.get(value, [])
+        # Keep still-valid selections; never leave a non-base line
+        # with no condition (it could never appear).
+        kept = [c for c in options
+                if c in (line.get("conditions") or [])]
+        line["conditions"] = kept or (options[:1] if options else [])
+        line["scene"] = (line["conditions"][0]
+                         if value == "time"
+                         and len(line["conditions"]) == 1 else "any")
+        self.store.save(); self.refresh()
+
+    def _conditions_dialog(self, row):
+        if not (0 <= row < len(self.store.lines)):
+            return
+        line = self.store.lines[row]
+        options = core.CONDITION_OPTIONS.get(line["category"], [])
+        if line["locked"] or not options:
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle(tr("条件"))
+        layout = QVBoxLayout(dlg)
+        layout.addWidget(QLabel(tr(
+            "選んだ条件のどれかに合う時だけ表示します。")))
+        checks = {}
+        for option in options:
+            check = QCheckBox(option)
+            check.setChecked(option in (line.get("conditions") or []))
+            checks[option] = check
+            layout.addWidget(check)
+        buttons = QHBoxLayout()
+        ok = QPushButton(tr("保存")); cancel = QPushButton(tr("取消"))
+        ok.clicked.connect(dlg.accept); cancel.clicked.connect(dlg.reject)
+        buttons.addWidget(ok); buttons.addWidget(cancel)
+        layout.addLayout(buttons)
+
+        def sync_ok():
+            ok.setEnabled(any(c.isChecked() for c in checks.values()))
+        for check in checks.values():
+            check.toggled.connect(lambda _on: sync_ok())
+        sync_ok()
+        if dlg.exec() != QDialog.Accepted:
+            return
+        line["conditions"] = [o for o in options if checks[o].isChecked()]
+        line["scene"] = (line["conditions"][0]
+                         if line["category"] == "time"
+                         and len(line["conditions"]) == 1 else "any")
+        self.store.save(); self.refresh()
 
     def _delete_row(self, row):
         if 0 <= row < len(self.store.lines):
@@ -546,20 +628,45 @@ class LinesEditor(QDialog):
                                     if self.cfg.get("extra_enabled") else [])
         for e in emotions:
             emotion.addItem(emotion_label(e), e)
-        scene = QComboBox(); scene.addItems(core.SCENES)
+        cond_box = QWidget()
+        cond_layout = QVBoxLayout(cond_box)
+        cond_layout.setContentsMargins(0, 0, 0, 0)
+        cond_checks = {}
+
+        def rebuild_conditions(cat, selected=()):
+            while cond_layout.count():
+                item = cond_layout.takeAt(0)
+                if item.widget():
+                    item.widget().deleteLater()
+            cond_checks.clear()
+            options = core.CONDITION_OPTIONS.get(cat, [])
+            for option in options:
+                check = QCheckBox(option)
+                check.setChecked(option in selected)
+                cond_checks[option] = check
+                cond_layout.addWidget(check)
+            if options and not any(c.isChecked()
+                                   for c in cond_checks.values()):
+                cond_checks[options[0]].setChecked(True)
+            cond_box.setVisible(bool(options))
+        category.currentTextChanged.connect(
+            lambda cat: rebuild_conditions(cat))
         locked = QCheckBox(tr("削除・更新不可（ロック）"))
         enabled = QCheckBox(tr("有効")); enabled.setChecked(True)
         if initial:
             category.setCurrentText(initial["category"])
             emotion.setCurrentIndex(max(0, emotions.index(initial["emotion"])
                                         if initial["emotion"] in emotions else 0))
-            scene.setCurrentText(initial["scene"])
+            rebuild_conditions(initial["category"],
+                               initial.get("conditions") or [])
             locked.setChecked(initial["locked"])
             enabled.setChecked(initial["enabled"])
         form.addRow(tr("本文"), text)
         form.addRow(tr("カテゴリ"), category)
         form.addRow(tr("感情"), emotion)
-        form.addRow("scene", scene)
+        if not initial:
+            rebuild_conditions(category.currentText())
+        form.addRow(tr("条件"), cond_box)
         form.addRow("", locked)
         form.addRow("", enabled)
         buttons = QHBoxLayout()
@@ -569,18 +676,22 @@ class LinesEditor(QDialog):
         form.addRow(buttons)
         if dlg.exec() != QDialog.Accepted or not text.text().strip():
             return None
+        cat = category.currentText()
+        options = core.CONDITION_OPTIONS.get(cat, [])
+        conditions = [o for o in options
+                      if o in cond_checks and cond_checks[o].isChecked()]
+        conditions = conditions or options[:1]
         return {"text": text.text().strip(),
-                "category": category.currentText(),
+                "category": cat,
+                "conditions": conditions,
                 "emotion": emotion.currentData(),
-                "scene": scene.currentText(),
+                "scene": (conditions[0] if cat == "time"
+                          and len(conditions) == 1 else "any"),
                 "locked": locked.isChecked(),
                 "enabled": enabled.isChecked()}
 
     def add_blank_line(self):
-        self.store.lines.append({
-            "id": core.line_id(""), "text": "", "category": "base",
-            "emotion": "neutral", "scene": "any",
-            "locked": False, "enabled": True})
+        self.store.add_blank()
         self.refresh()
         row = len(self.store.lines) - 1
         self.table.setCurrentCell(row, 0)
@@ -1988,6 +2099,9 @@ class SettingsDialog(QDialog):
         interval_row.addWidget(self.line_interval)
         interval_row.addStretch(1)
         layout.addLayout(interval_row)
+        edit_btn = QPushButton(tr("ひとこと編集"))
+        edit_btn.clicked.connect(self._open_lines_editor)
+        layout.addWidget(edit_btn)
         self.mismatch_label = QLabel("")
         layout.addWidget(self.mismatch_label)
         self._update_mismatch()
@@ -2004,6 +2118,11 @@ class SettingsDialog(QDialog):
             time=(time.strftime("%Y-%m-%d %H:%M", time.localtime(last))
                   if last else tr("まだありません")))))
         return w
+
+    def _open_lines_editor(self):
+        LinesEditor(self.main.store, self.cfg, self).exec()
+        if hasattr(self.main, "next_line"):
+            self.main.next_line()
 
     def _update_mismatch(self):
         if core.prompt_mismatch(self.cfg):
@@ -3046,6 +3165,8 @@ class AvatarWindow(QMainWindow):
         self.hub = hub
         self.bridge = bridge
         self.state = "idle"
+        self._state_since = time.time()
+        self._current_line_id = None
         self.emotion = cfg.get("base_emotion", "neutral")
         self.manual_until = 0
         self.chat_emotion_until = 0  # chat emotion lock expiry
@@ -3249,6 +3370,14 @@ class AvatarWindow(QMainWindow):
             " font-size:16px; padding:2px 6px; }")
         self.line_speak_btn.toggled.connect(self._toggle_line_speak)
         cat_row.addWidget(self.line_speak_btn)
+        self.line_delete_btn = QPushButton("×")
+        self.line_delete_btn.setToolTip(tr("このひとことを削除"))
+        self.line_delete_btn.setStyleSheet(
+            "QPushButton { border:none; background:transparent;"
+            f" color:{palette['muted']}; font-size:18px; padding:2px 6px; }}")
+        self.line_delete_btn.clicked.connect(self._delete_current_line)
+        self.line_delete_btn.setVisible(False)
+        cat_row.addWidget(self.line_delete_btn)
         card_layout.addLayout(cat_row)
         card_layout.addWidget(self.line_label)
         card_layout.addWidget(hint)
@@ -3608,8 +3737,16 @@ class AvatarWindow(QMainWindow):
                 self.face_canvas.bob_scale = 1.0 + 0.04 * wave
                 self.face_canvas.bob_dy = -0.014 * wave
             else:
-                self.face_canvas.bob_scale = 1.0
-                self.face_canvas.bob_dy = 0.0
+                # Ease the speaking bob out instead of snapping up to
+                # 4% scale / 1.4% offset back in one 50ms frame when
+                # speaking ends (often the same moment the face
+                # changes), which read as a warp.
+                canvas = self.face_canvas
+                canvas.bob_scale = 1.0 + (canvas.bob_scale - 1.0) * 0.65
+                canvas.bob_dy *= 0.65
+                if abs(canvas.bob_scale - 1.0) < 0.0005:
+                    canvas.bob_scale = 1.0
+                    canvas.bob_dy = 0.0
             self.face_canvas.update()
         if hasattr(self, "wave"):
             self.wave.active = self.state == "speaking"
@@ -3700,10 +3837,44 @@ class AvatarWindow(QMainWindow):
             return
         play_voice_text(self, voice, text)
 
-    def next_line(self):
+    def _refresh_line_delete_btn(self):
+        btn = getattr(self, "line_delete_btn", None)
+        if btn is None:
+            return
+        line = next((l for l in self.store.lines
+                     if l["id"] == self._current_line_id), None)
+        btn.setVisible(bool(line and not line["locked"]))
+
+    def _delete_current_line(self):
+        line = next((l for l in self.store.lines
+                     if l["id"] == self._current_line_id), None)
+        if not line or line["locked"]:
+            return
+        # Capture the displayed line now and hold auto-advance while
+        # the modal confirmation runs its nested event loop, so the
+        # card cannot change underneath the question.
+        lid, text = line["id"], line["text"]
+        timer = getattr(self, "line_timer", None)
+        if timer is not None:
+            timer.stop()
+        try:
+            answer = QMessageBox.question(
+                self, tr("削除確認"),
+                tr("「{line_text}」を削除しますか？", line_text=text))
+        finally:
+            if timer is not None:
+                timer.start()
+        if answer != QMessageBox.Yes or not self.store.delete(lid):
+            return
+        self.store.save()
+        self._current_line_id = None
+        self.next_line(allow_dynamic=False)
+
+    def next_line(self, allow_dynamic=True):
         self._line_count = getattr(self, "_line_count", 0) + 1
         # Mix a live weather line in every fourth message.
-        if self._line_count % 4 == 0 and getattr(self, "weather_data", None):
+        if (allow_dynamic and self._line_count % 4 == 0
+                and getattr(self, "weather_data", None)):
             place = self.cfg.get("weather", {}).get("place_name", "")
             if i18n.current_language() == "ja":
                 dynamic = core.weather_lines(self.weather_data, place)
@@ -3716,6 +3887,8 @@ class AvatarWindow(QMainWindow):
                     "Today: high {high}°, low {low}°.",
                     high=round(data["high"]), low=round(data["low"]))]
             if dynamic:
+                self._current_line_id = None
+                self._refresh_line_delete_btn()
                 text = random.choice(dynamic)
                 self.line_label.setText(text)
                 self._speak_line(text)
@@ -3723,13 +3896,22 @@ class AvatarWindow(QMainWindow):
                 if self.state != "speaking":
                     self._apply_line_emotion()
                 return
-        line = self.store.pick(core.current_scene())
+        line = self.store.pick(core.line_context(
+            weather=getattr(self, "weather_data", None),
+            state=self.state,
+            state_since=getattr(self, "_state_since", None)))
         if not line:
-            self.line_label.setText(tr("（ひとことが未登録です）"))
+            self._current_line_id = None
+            self._refresh_line_delete_btn()
+            self.line_label.setText(
+                tr("（ひとことが未登録です）") if not self.store.lines
+                else tr("（今の条件に合うひとことがありません）"))
             self._line_emotion = None
             if self.state != "speaking":
                 self._apply_line_emotion()
             return
+        self._current_line_id = line["id"]
+        self._refresh_line_delete_btn()
         text = tr(line["text"]).replace("{name}", self.cfg["avatar_name"])
         self.line_label.setText(text)
         self._speak_line(text)
