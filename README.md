@@ -4,6 +4,8 @@
 
 **Download:** [GitHub Releases](https://github.com/sitar-j/YoMuse/releases) — `YoMuse-Win.zip` / `YoMuse-Linux.zip`
 
+> Note: YoMuse works with the muse.ai web chat in a Chromium browser. The Muse sidebar and the Muse desktop/mobile apps are not supported.（YoMuseはChromium系ブラウザのmuse.aiウェブチャット専用です。Museのサイドバーやデスクトップ／モバイルアプリには対応していません）
+
 <p><img src="screenshot-ja.png?v=2" height="360" alt="YoMuse Home (Japanese)"> <img src="screenshot-en.png?v=2" height="360" alt="YoMuse Home (English)"></p>
 
 ## Installation（インストール）
