@@ -55,6 +55,7 @@
 ### Known Issues（既知の問題）
 
 - One-liner auto-sync is best-effort and not guaranteed（ひとこと自動連携は100%を保証しません）
+- The one-liner category setting (base / time / season / state / weather) is not functional yet; it is stored but does not affect selection. Planned for a future release.（ひとことのカテゴリ設定は現時点で機能していません。保存はされますが抽選には影響しません。後日実装予定です）
 - The emotion dictionary (`dictionary.default.json`) currently Japanese only. If you would like to help, please translate it into your language and share it via an Issue!（感情辞書 dictionary.default.json 現在日本語のみです。自国語への翻訳投稿をIssueで歓迎します）
 
 ### License（ライセンス）
