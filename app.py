@@ -4860,12 +4860,18 @@ def main(argv=None):
     store = core.LinesStore(extra_enabled=cfg.get("extra_enabled", False),
                             max_lines=core.lines_cap(cfg))
     hub = state_server.StateHub()
+    try:
+        hub.last_lines_at = float(cfg.get("lines_last_received_at"))
+    except (TypeError, ValueError):
+        hub.last_lines_at = None
     bridge = HubBridge()
     hub.listeners.append(bridge.snapshot.emit)
 
     def _import_lines(raw, source_hash=None):
         report = store.import_lines(raw, "merge", source_hash)
         store.save()
+        cfg["lines_last_received_at"] = time.time()
+        core.save_json(CONFIG_PATH, cfg)
         bridge.lines_received.emit(report)
         return report
 

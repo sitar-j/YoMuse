@@ -603,7 +603,8 @@ def delete_profile(name, base=None):
 # timestamps) and must not make a profile look "modified".
 _PROFILE_VOLATILE_KEYS = ("active_profile", "active_profile_hash",
                           "geometry", "update_last_check",
-                          "update_dismissed_version")
+                          "update_dismissed_version",
+                          "lines_last_received_at")
 
 
 def config_hash(cfg):

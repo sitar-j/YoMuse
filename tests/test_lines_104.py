@@ -464,6 +464,18 @@ class ProfileTests(unittest.TestCase):
         core.mark_active_profile(cfg, None)
         self.assertIsNone(core.current_profile_name(cfg))
 
+    def test_lines_last_received_at_is_volatile(self):
+        cfg = {"avatar_name": "lucy", "lines_mode": "public"}
+        core.mark_active_profile(cfg, "日常")
+        cfg["lines_last_received_at"] = 1766000000.0
+        # Receipt timestamps change on their own; they must not flip
+        # the active-profile display to custom.
+        self.assertEqual(core.current_profile_name(cfg), "日常")
+        self.assertEqual(core.config_hash(cfg),
+                         core.config_hash({"avatar_name": "lucy",
+                                           "lines_mode": "public",
+                                           "active_profile": "日常"}))
+
     def test_export_import_round_trip(self):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "backup.json"
