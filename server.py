@@ -5,6 +5,7 @@ GET/POST /extension-settings  two-way settings sync with YoMuse
 GET  /state   current state snapshot
 GET  /dictionary  emotion keyword dictionary for the extension
 POST /lines   trigger-imported lines {version, lines:[...]} (best effort)
+POST /lines-heartbeat  monitor page liveness {chat_id} (1/posting cycle)
 Only labels travel here; chat text never leaves the browser.
 """
 import json
@@ -38,6 +39,19 @@ class StateHub:
         self.lines_listener = None   # callable(raw_lines) -> report
         self.last_lines_at = None
         self.last_lines_report = None
+        self.lines_heartbeat_at = None     # last monitor-page beat
+        self.lines_heartbeat_chat_id = None
+
+    def note_lines_heartbeat(self, chat_id):
+        """Record a heartbeat from the one-liner monitor page.
+
+        The app watches this timestamp: while the monitor is
+        enabled, a stale beat means the monitor window was closed
+        and should be reopened."""
+        with self.lock:
+            self.lines_heartbeat_at = time.time()
+            if chat_id:
+                self.lines_heartbeat_chat_id = str(chat_id)[:128]
 
     def snapshot(self):
         return {"state": self.state, "emotion": self.emotion,
@@ -157,6 +171,12 @@ def make_handler(hub, dictionary_path=None):
                 hub.last_lines_at = time.time()
                 hub.last_lines_report = report
                 self._send(200, {"ok": True, "report": report})
+            elif self.path == "/lines-heartbeat":
+                # Liveness beat from the monitor page's content
+                # script (once per posting cycle); nothing else
+                # rides on it, so the reply stays minimal.
+                hub.note_lines_heartbeat(payload.get("chat_id"))
+                self._send(200, {"ok": True})
             else:
                 self._send(404, {"error": "not found"})
 

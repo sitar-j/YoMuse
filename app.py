@@ -2628,8 +2628,14 @@ class SettingsDialog(QDialog):
             "chat_id": cid,
             "title": self.main.hub.chat_title or "",
             "url": self.main.hub.chat_url or ""}
+        # Fallback schedule anchor until the first real receipt
+        # (the later of enabling / registering wins).
+        self.cfg["lines_monitor_anchor_at"] = time.time()
         core.save_json(CONFIG_PATH, self.cfg)
         self._refresh_lines_chat_label()
+        # With the monitor on, a (re-)registration launches the
+        # newly registered chat's window right away.
+        self.main.launch_lines_monitor()
 
     def _clear_lines_chat(self):
         self.cfg["lines_chat"] = None
@@ -2638,7 +2644,14 @@ class SettingsDialog(QDialog):
 
     def _toggle_lines_monitor(self, checked):
         self.cfg["lines_monitor_enabled"] = bool(checked)
+        if checked:
+            # Fallback schedule anchor until the first real
+            # receipt (the later of enabling / registering wins).
+            self.cfg["lines_monitor_anchor_at"] = time.time()
         core.save_json(CONFIG_PATH, self.cfg)
+        if checked:
+            self.main.launch_lines_monitor()
+        # Turning it off never closes a window already open.
 
     def _update_mismatch(self):
         if core.prompt_mismatch(self.cfg):
@@ -3715,6 +3728,12 @@ class AvatarWindow(QMainWindow):
         self._last_emotion_at = 0
         self._line_emotion = None    # current one-liner emotion (None=base)
         self.launched = []  # (app_cfg, Popen) we started ourselves
+        self._lines_monitor_url = None  # monitor URL launched this session
+        self._lines_monitor_last_launch_at = 0.0
+        self._session_started_at = time.time()
+        self.monitor_timer = QTimer(self)
+        self.monitor_timer.timeout.connect(self._check_lines_monitor)
+        self.monitor_timer.start(60 * 1000)
         self.setWindowTitle(GADGET_NAME)
         self._build_ui()
         self._apply_geometry()
@@ -4693,32 +4712,11 @@ class AvatarWindow(QMainWindow):
         chat = self.cfg.get("chat", {})
         if not force and not chat.get("auto_open", True):
             return
-        browser = os.path.expandvars(chat.get("browser_path", ""))
+        browser = _resolve_browser(chat)
         # The chat window always opens Muse's top page; a legacy
         # chat.url value in old configs is ignored.
         url = url or "https://muse.ai/"
-        if not (browser and Path(browser).exists()):
-            # Auto-detect a Chromium browser so the chat opens as an
-            # independent app window (--app), not a tab in the
-            # existing browser window.
-            candidates = [
-                r"%ProgramFiles%\BraveSoftware\Brave-Browser\Application\brave.exe",
-                r"%ProgramFiles(x86)%\BraveSoftware\Brave-Browser\Application\brave.exe",
-                r"%LocalAppData%\BraveSoftware\Brave-Browser\Application\brave.exe",
-                r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
-                r"%LocalAppData%\Google\Chrome\Application\chrome.exe",
-                r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
-                r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe",
-                r"%LocalAppData%\Microsoft\Edge\Application\msedge.exe",
-                "/usr/bin/brave-browser", "/usr/bin/google-chrome",
-                "/usr/bin/chromium", "/usr/bin/chromium-browser",
-            ]
-            for cand in candidates:
-                expanded = os.path.expandvars(cand)
-                if Path(expanded).exists():
-                    browser = expanded
-                    break
-        if browser and Path(browser).exists():
+        if browser:
             args = [browser, f"--app={url}"]
             geo = chat.get("geometry")
             if geo:
@@ -4746,6 +4744,71 @@ class AvatarWindow(QMainWindow):
         # fallback: default browser
         import webbrowser
         webbrowser.open(url)
+
+    def launch_lines_monitor(self, force=False):
+        """Open the registered one-liner chat as a minimized app
+        window (ひとこと監視モニター), so new posts keep arriving
+        without the user keeping a tab open. The app launches it
+        itself, the same way as the main chat window (--app): the
+        extension cannot create a true app window, nor keep one
+        minimized on Windows. Explicit triggers launch at most once
+        per registered URL per app session; the periodic check may
+        force a relaunch when the page's heartbeat has gone stale
+        (its window was closed). The app never closes the window —
+        turning the setting off only stops future launches."""
+        chat = self.cfg.get("lines_chat") or {}
+        url = chat.get("url") or ""
+        if force:
+            if not self.cfg.get("lines_monitor_enabled", False) \
+                    or not url:
+                return
+        elif not core.lines_monitor_should_launch(
+                self.cfg, self._lines_monitor_url):
+            return
+        browser = _resolve_browser(self.cfg.get("chat", {}))
+        if not browser:
+            # fallback: default browser (a plain tab, not minimized)
+            import webbrowser
+            webbrowser.open(url)
+            self._lines_monitor_url = url
+            self._lines_monitor_last_launch_at = time.time()
+            return
+        before = _win32_window_handles() \
+            if sys.platform == "win32" else set()
+        try:
+            subprocess.Popen([browser, f"--app={url}"])
+        except Exception as e:
+            print(f"[yomuse-home] lines monitor launch failed: {e}")
+            return
+        self._lines_monitor_url = url
+        self._lines_monitor_last_launch_at = time.time()
+        if sys.platform == "win32":
+            # Chromium may restore the window after launch; find
+            # the new window and minimize it once it shows up.
+            threading.Thread(
+                target=_minimize_new_window,
+                args=(before, chat.get("title") or ""),
+                daemon=True).start()
+
+    def _check_lines_monitor(self):
+        """Reopen the monitor window when its page sent no
+        heartbeat during the current posting cycle (the window was
+        closed), per core.lines_monitor_should_reopen's once-per-
+        cycle decision shortly before the next post is due. The
+        page itself is live — new posts appear on their own,
+        nothing reloads it — so this is only about existence."""
+        heartbeat = getattr(self.hub, "lines_heartbeat_at", None) or 0.0
+        chat = self.cfg.get("lines_chat") or {}
+        if getattr(self.hub, "lines_heartbeat_chat_id", None) \
+                != (chat.get("chat_id") or None):
+            heartbeat = 0.0  # beats from some other chat do not count
+        if core.lines_monitor_should_reopen(
+                self.cfg, heartbeat,
+                self._lines_monitor_last_launch_at,
+                self._session_started_at):
+            print("[yomuse-home] lines monitor silent this cycle; "
+                  "relaunching before the next post")
+            self.launch_lines_monitor(force=True)
 
     def close_launched_apps(self):
         for app, proc in self.launched:
@@ -4811,6 +4874,78 @@ class AvatarWindow(QMainWindow):
 
 
 # ------------------------------------------------------------ win32 placement
+def _resolve_browser(chat):
+    """The configured chat browser, or the first auto-detected
+    Chromium. Auto-detection lets windows open as independent app
+    windows (--app) instead of tabs in an existing browser window.
+    Returns "" when nothing usable is found."""
+    browser = os.path.expandvars((chat or {}).get("browser_path", ""))
+    if browser and Path(browser).exists():
+        return browser
+    candidates = [
+        r"%ProgramFiles%\BraveSoftware\Brave-Browser\Application\brave.exe",
+        r"%ProgramFiles(x86)%\BraveSoftware\Brave-Browser\Application\brave.exe",
+        r"%LocalAppData%\BraveSoftware\Brave-Browser\Application\brave.exe",
+        r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+        r"%LocalAppData%\Google\Chrome\Application\chrome.exe",
+        r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
+        r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe",
+        r"%LocalAppData%\Microsoft\Edge\Application\msedge.exe",
+        "/usr/bin/brave-browser", "/usr/bin/google-chrome",
+        "/usr/bin/chromium", "/usr/bin/chromium-browser",
+    ]
+    for cand in candidates:
+        expanded = os.path.expandvars(cand)
+        if Path(expanded).exists():
+            return expanded
+    return ""
+
+
+def _minimize_new_window(before, title_hint=""):
+    """Minimize the browser window that appeared after the `before`
+    handle snapshot (Windows only; run in a thread).
+
+    Used for the one-liner monitor window. Like _watch_chat_window,
+    the window whose title mentions the expected text (here the
+    registered chat's title) is preferred; any other new large
+    browser window is taken after a grace period. Best effort:
+    gives up quietly after about 15 seconds."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    try:
+        # Per-monitor DPI aware: coordinates are physical pixels.
+        user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        pass
+
+    def big_enough(hwnd):
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return False
+        return (rect.right - rect.left) >= 300 \
+            and (rect.bottom - rect.top) >= 300
+
+    deadline = time.time() + 15
+    fallback = None
+    while time.time() < deadline:
+        for cand, title, cls in _win32_windows():
+            if cand in before or not cls.startswith("Chrome_WidgetWin"):
+                continue
+            if not big_enough(cand):
+                continue  # permission bubbles and other small fry
+            if title_hint and title_hint in title:
+                user32.ShowWindow(cand, 7)  # SW_SHOWMINNOACTIVE
+                return
+            fallback = fallback or cand
+        if fallback is not None and time.time() > deadline - 9:
+            user32.ShowWindow(fallback, 7)  # SW_SHOWMINNOACTIVE
+            return
+        time.sleep(0.5)
+    print("[yomuse-home] lines monitor window not found; "
+          "minimize skipped")
+
+
 def _win32_windows():
     """Visible top-level windows as (hwnd, title, class_name)."""
     if sys.platform != "win32":
@@ -5052,6 +5187,7 @@ def main(argv=None):
     window.launch_apps()
     if "--no-chat" not in argv:
         window.launch_chat()
+        window.launch_lines_monitor()
     if not cfg.get("first_run_done") or "--wizard" in argv:
         if SetupWizard(cfg, hub, window, store=store).exec() != QDialog.Accepted:
             cfg["first_run_done"] = True

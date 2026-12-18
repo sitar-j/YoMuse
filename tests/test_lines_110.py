@@ -1,6 +1,6 @@
 """Focused tests for the 1.10 additions: the 会話中 (speaking)
-state-image slot, the one-liner chat registration / monitor sync
-payload, and the state-image flow flag.
+state-image slot, the one-liner chat registration sync payload,
+the monitor launch decisions, and the state-image flow flag.
 
 Stdlib unittest, no GUI and no network:
 
@@ -102,38 +102,185 @@ class RotationTests(unittest.TestCase):
 
 
 class LinesSyncPayloadTests(unittest.TestCase):
+    """The payload carries the registered chat id (the extension's
+    sync-only exclusion) and the monitor heartbeat period — one
+    beat per posting cycle. The monitor window is launched by the
+    app itself, so neither the monitor flag nor the chat URL is
+    delivered to the extension."""
+
     def test_defaults(self):
         cfg = core.load_config("/nonexistent/config.json")
         self.assertIsNone(cfg["lines_chat"])
         self.assertFalse(cfg["lines_monitor_enabled"])
+        # Default schedule is the legacy weekly preset: 7 days.
         self.assertEqual(core.lines_sync_payload(cfg),
-                         {"chat_id": None, "monitor_enabled": False,
-                          "url": None})
+                         {"chat_id": None, "heartbeat_sec": 7 * 86400})
 
-    def test_registered_monitor_off_hides_url(self):
+    def test_registered(self):
         cfg = {"lines_chat": {"chat_id": "cid-1", "title": "t",
                               "url": "https://muse.ai/chat/cid-1"},
-               "lines_monitor_enabled": False}
-        payload = core.lines_sync_payload(cfg)
-        self.assertEqual(payload["chat_id"], "cid-1")
-        self.assertFalse(payload["monitor_enabled"])
-        self.assertIsNone(payload["url"])
+               "lines_monitor_enabled": True,
+               "lines_interval_value": 1, "lines_interval_unit": "hours"}
+        self.assertEqual(core.lines_sync_payload(cfg),
+                         {"chat_id": "cid-1", "heartbeat_sec": 3600})
 
-    def test_registered_monitor_on_includes_url(self):
-        cfg = {"lines_chat": {"chat_id": "cid-1", "title": "t",
-                              "url": "https://muse.ai/chat/cid-1"},
-               "lines_monitor_enabled": True}
-        payload = core.lines_sync_payload(cfg)
-        self.assertEqual(payload["chat_id"], "cid-1")
-        self.assertTrue(payload["monitor_enabled"])
-        self.assertEqual(payload["url"], "https://muse.ai/chat/cid-1")
+    def test_unregistered_with_monitor_on(self):
+        cfg = {"lines_chat": None, "lines_monitor_enabled": True,
+               "lines_interval_value": 2, "lines_interval_unit": "days"}
+        self.assertEqual(core.lines_sync_payload(cfg),
+                         {"chat_id": None, "heartbeat_sec": 2 * 86400})
 
-    def test_monitor_on_without_registration_has_no_url(self):
-        cfg = {"lines_chat": None, "lines_monitor_enabled": True}
-        payload = core.lines_sync_payload(cfg)
-        self.assertIsNone(payload["chat_id"])
-        self.assertTrue(payload["monitor_enabled"])
-        self.assertIsNone(payload["url"])
+
+def _monitor_cfg(enabled=True, url="https://muse.ai/chat/cid-1",
+                 **extra):
+    chat = None if url is None else {"chat_id": "cid-1", "title": "t",
+                                     "url": url}
+    cfg = {"lines_chat": chat, "lines_monitor_enabled": enabled,
+           "lines_interval_value": 1, "lines_interval_unit": "hours"}
+    cfg.update(extra)
+    return cfg
+
+
+class LinesMonitorLaunchTests(unittest.TestCase):
+    """Explicit triggers: at most one launch per registered URL per
+    app session."""
+
+    def test_disabled_never_launches(self):
+        self.assertFalse(core.lines_monitor_should_launch(
+            _monitor_cfg(enabled=False)))
+
+    def test_unregistered_never_launches(self):
+        self.assertFalse(core.lines_monitor_should_launch(
+            _monitor_cfg(url=None)))
+
+    def test_registered_without_url_never_launches(self):
+        self.assertFalse(core.lines_monitor_should_launch(
+            _monitor_cfg(url="")))
+
+    def test_first_launch(self):
+        self.assertTrue(core.lines_monitor_should_launch(
+            _monitor_cfg(), None))
+
+    def test_same_url_not_relaunched(self):
+        self.assertFalse(core.lines_monitor_should_launch(
+            _monitor_cfg(), "https://muse.ai/chat/cid-1"))
+
+    def test_new_registration_launches(self):
+        self.assertTrue(core.lines_monitor_should_launch(
+            _monitor_cfg(), "https://muse.ai/chat/other"))
+
+    def test_missing_config(self):
+        self.assertFalse(core.lines_monitor_should_launch(None))
+        self.assertFalse(core.lines_monitor_should_launch({}))
+
+
+class LinesMonitorReopenTests(unittest.TestCase):
+    """Once per posting cycle, 60 s before the next post is due
+    (anchor + interval), relaunch if no heartbeat arrived during
+    the current cycle. The test cfg posts hourly (interval 3600),
+    so with anchor A the decision moment is A + 3540."""
+
+    A = 100_000.0            # anchor (last receipt)
+    DECIDE = A + 3540        # A + 3600 - 60
+
+    def reopen(self, cfg, heartbeat=0.0, launch=0.0, started=0.0,
+               now=None):
+        return core.lines_monitor_should_reopen(
+            cfg, heartbeat, launch, started,
+            now=self.DECIDE if now is None else now)
+
+    def cfg(self, **extra):
+        return _monitor_cfg(lines_last_received_at=self.A, **extra)
+
+    def test_silent_cycle_reopens_at_decision(self):
+        # Last beat is from before the anchor: the window is gone.
+        self.assertTrue(self.reopen(
+            self.cfg(), heartbeat=self.A - 3600))
+
+    def test_before_decision_moment_waits(self):
+        self.assertFalse(self.reopen(
+            self.cfg(), heartbeat=0.0, now=self.A + 1800))
+
+    def test_beat_during_cycle_stays(self):
+        self.assertFalse(self.reopen(
+            self.cfg(), heartbeat=self.A + 100))
+
+    def test_beat_within_lead_before_anchor_stays(self):
+        # Beats are not phase-aligned: a beat 30 s before the
+        # anchor implies the next lands before the post is due.
+        self.assertFalse(self.reopen(
+            self.cfg(), heartbeat=self.A - 30))
+
+    def test_launch_this_cycle_not_repeated(self):
+        self.assertFalse(self.reopen(
+            self.cfg(), heartbeat=0.0, launch=self.DECIDE))
+
+    def test_launch_grace_blocks(self):
+        # Launched 30 s ago and still loading: no duplicate.
+        self.assertFalse(self.reopen(
+            self.cfg(), heartbeat=0.0, launch=self.DECIDE - 30))
+
+    def test_startup_grace_blocks(self):
+        # The app restarted 100 s ago; an already-open page has
+        # not had a full beat period to check in with this
+        # instance yet.
+        self.assertFalse(self.reopen(
+            self.cfg(), heartbeat=0.0, started=self.DECIDE - 100))
+
+    def test_anchor_rolls_over_elapsed_cycles(self):
+        # No receipt for two more cycles: the decision recurs,
+        # anchored at A + 2 intervals.
+        now = self.A + 2 * 3600 + 3540
+        self.assertTrue(self.reopen(
+            self.cfg(), heartbeat=0.0, now=now))
+        # ... but a beat in that later cycle still counts.
+        self.assertFalse(self.reopen(
+            self.cfg(), heartbeat=self.A + 2 * 3600 + 10, now=now))
+
+    def test_disabled_never_reopens(self):
+        self.assertFalse(self.reopen(
+            _monitor_cfg(enabled=False,
+                         lines_last_received_at=self.A)))
+
+    def test_unregistered_never_reopens(self):
+        self.assertFalse(self.reopen(
+            _monitor_cfg(url=None, lines_last_received_at=self.A)))
+
+
+class LinesMonitorAnchorTests(unittest.TestCase):
+    """Fresh setup: no receipt yet, so the persisted enable /
+    register timestamp anchors the schedule; once a receipt
+    exists it takes over as the anchor."""
+
+    A = 200_000.0
+    DECIDE = A + 3540  # hourly interval, as in _monitor_cfg
+
+    def test_anchor_prefers_receipt(self):
+        cfg = _monitor_cfg(lines_last_received_at=self.A,
+                           lines_monitor_anchor_at=self.A - 5000)
+        self.assertEqual(core.lines_monitor_anchor(cfg), self.A)
+
+    def test_anchor_falls_back_to_enable_time(self):
+        cfg = _monitor_cfg(lines_monitor_anchor_at=self.A)
+        self.assertEqual(core.lines_monitor_anchor(cfg), self.A)
+
+    def test_no_anchor_no_decision(self):
+        self.assertEqual(core.lines_monitor_anchor(_monitor_cfg()), 0.0)
+        self.assertFalse(core.lines_monitor_should_reopen(
+            _monitor_cfg(), 0.0, 0.0, 0.0, now=self.DECIDE))
+
+    def test_fallback_anchor_drives_decision(self):
+        cfg = _monitor_cfg(lines_monitor_anchor_at=self.A)
+        self.assertTrue(core.lines_monitor_should_reopen(
+            cfg, 0.0, 0.0, 0.0, now=self.DECIDE))
+        self.assertFalse(core.lines_monitor_should_reopen(
+            cfg, self.A + 60, 0.0, 0.0, now=self.DECIDE))
+
+    def test_anchor_key_is_volatile_and_defaulted(self):
+        cfg = core.load_config("/nonexistent/config.json")
+        self.assertIsNone(cfg["lines_monitor_anchor_at"])
+        self.assertIn("lines_monitor_anchor_at",
+                      core._PROFILE_VOLATILE_KEYS)
 
 
 if __name__ == "__main__":

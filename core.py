@@ -140,6 +140,7 @@ DEFAULT_CONFIG = {
     "lines_prompt_generated_with": None,  # snapshot for mismatch detection
     "lines_chat": None,        # registered one-liner chat {chat_id, title, url}
     "lines_monitor_enabled": False,  # ひとこと監視モニター (opt-in)
+    "lines_monitor_anchor_at": None,  # monitor schedule fallback anchor
     "first_run_done": False,
 }
 
@@ -482,18 +483,109 @@ def lines_mode(cfg):
     return mode if mode in LINE_MODES else "public"
 
 
+def lines_posting_interval_sec(cfg):
+    """The recurring-post interval in seconds (from lines_schedule)."""
+    schedule = lines_schedule(cfg)
+    return schedule["value"] * (3600 if schedule["unit"] == "hours"
+                                else 86400)
+
+
 def lines_sync_payload(cfg):
     """Settings-sync payload for the extension's one-liner side chat.
 
     Carries the registered lines chat id (the extension treats that
     chat as sync-only: no avatar state, no auto-read, marker posts
-    still forwarded) and, only while the ひとこと監視モニター is
-    enabled, the chat URL the monitor window should keep open."""
+    still forwarded) and the monitor heartbeat period. The
+    ひとこと監視モニター window is launched by the app itself, so
+    no URL needs to reach the extension."""
     chat = (cfg or {}).get("lines_chat") or {}
-    enabled = bool((cfg or {}).get("lines_monitor_enabled", False))
     return {"chat_id": chat.get("chat_id") or None,
-            "monitor_enabled": enabled,
-            "url": (chat.get("url") or None) if enabled else None}
+            "heartbeat_sec": lines_posting_interval_sec(cfg)}
+
+
+def lines_monitor_should_launch(cfg, launched_url=None):
+    """Whether an explicit trigger (app startup, the monitor being
+    switched on, a registration change) should open the
+    ひとこと監視モニター window: only while the monitor is enabled,
+    a lines chat with a URL is registered, and that URL has not been
+    launched yet this app session. Turning the monitor off never
+    launches, and re-registering a different chat launches the new
+    one."""
+    if not cfg or not cfg.get("lines_monitor_enabled", False):
+        return False
+    chat = cfg.get("lines_chat") or {}
+    url = chat.get("url") or ""
+    return bool(url) and url != launched_url
+
+
+# The monitor only has to guarantee its window is open before the
+# next scheduled post lands, so the page heartbeats just once per
+# posting cycle (period = the posting interval itself) and the app
+# makes its liveness decision once per cycle, shortly before the
+# next post is due.
+MONITOR_DECISION_LEAD_SEC = 60      # decide this long before the due post
+MONITOR_LAUNCH_GRACE_MAX_SEC = 120  # a slow page load must not retrigger
+
+
+def lines_monitor_anchor(cfg):
+    """Anchor timestamp for the monitor schedule: the last receipt
+    time once any post has been received; before that (fresh setup)
+    the persisted timestamp of when the monitor was enabled or the
+    chat registered, whichever happened later. 0 when neither
+    exists."""
+    cfg = cfg or {}
+    return cfg.get("lines_last_received_at") \
+        or cfg.get("lines_monitor_anchor_at") or 0.0
+
+
+def lines_monitor_should_reopen(cfg, last_heartbeat_at=0.0,
+                                last_launch_at=0.0,
+                                session_started_at=0.0, now=None):
+    """Whether the periodic check should relaunch the monitor
+    window for the upcoming posting cycle.
+
+    The next post is expected at anchor + interval (the anchor
+    rolls forward over elapsed cycles while no receipt arrives).
+    The decision is made once, MONITOR_DECISION_LEAD_SEC before
+    that moment (at half the interval for very short intervals):
+    relaunch only if no heartbeat arrived during the current
+    cycle. Guards: a restarted app gets one beat period to hear
+    from an already-open page before judging it dead, a launch
+    already made for this cycle is not repeated, and a launch
+    moments ago still loading is given a grace period."""
+    if now is None:
+        now = time.time()
+    if not cfg or not cfg.get("lines_monitor_enabled", False):
+        return False
+    chat = cfg.get("lines_chat") or {}
+    if not (chat.get("url") or ""):
+        return False
+    interval = lines_posting_interval_sec(cfg)
+    if interval <= 0:
+        return False
+    anchor = lines_monitor_anchor(cfg)
+    if not anchor:
+        return False
+    if now - (session_started_at or 0) < interval:
+        return False
+    if now >= anchor + interval:
+        anchor += int((now - anchor) // interval) * interval
+    lead = min(float(MONITOR_DECISION_LEAD_SEC), interval / 2)
+    decision_at = anchor + interval - lead
+    if now < decision_at:
+        return False
+    if (last_launch_at or 0) >= decision_at:
+        return False  # this cycle's decision already acted on
+    if now - (last_launch_at or 0) \
+            < min(float(MONITOR_LAUNCH_GRACE_MAX_SEC), float(interval)):
+        return False  # launched moments ago; page may still load
+    # A beat during this cycle means the window exists. A beat
+    # within the lead before the anchor also counts: beats are not
+    # phase-aligned with the cycle, and such a beat implies the
+    # next one lands before the post is due.
+    if (last_heartbeat_at or 0) >= anchor - lead:
+        return False
+    return True
 
 
 # One-liner library/posting settings shared by every settings
@@ -622,7 +714,8 @@ def delete_profile(name, base=None):
 _PROFILE_VOLATILE_KEYS = ("active_profile", "active_profile_hash",
                           "geometry", "update_last_check",
                           "update_dismissed_version",
-                          "lines_last_received_at")
+                          "lines_last_received_at",
+                          "lines_monitor_anchor_at")
 
 
 def config_hash(cfg):

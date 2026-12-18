@@ -50,8 +50,7 @@ const DEFAULTS = {
   avatarUrl: 'http://127.0.0.1:8931/state',
   voiceUpdatedAt: 0, // two-way sync timestamp with the app
   linesChatId: '', // app-registered one-liner chat: this tab is sync-only
-  linesMonitorEnabled: false, // ひとこと監視モニター (managed by background)
-  linesMonitorUrl: '', // monitor target URL, present only while enabled
+  linesHeartbeatSec: 0, // monitor heartbeat period from the app
 };
 
 let settings = { ...DEFAULTS };
@@ -181,25 +180,44 @@ function isLinesSyncChat() {
 
 function applyLinesSync(ls) {
   if (!ls) return;
-  const next = {
-    linesChatId: ls.chat_id || '',
-    linesMonitorEnabled: !!ls.monitor_enabled,
-    linesMonitorUrl: ls.url || '',
-  };
+  const next = { linesChatId: ls.chat_id || '',
+                 linesHeartbeatSec: Number(ls.heartbeat_sec) || 0 };
   if (next.linesChatId !== settings.linesChatId
-      || next.linesMonitorEnabled !== settings.linesMonitorEnabled
-      || next.linesMonitorUrl !== settings.linesMonitorUrl) {
+      || next.linesHeartbeatSec !== settings.linesHeartbeatSec) {
     Object.assign(settings, next);
     chrome.storage.sync.set(next);
   }
-  // The background worker owns the monitor window; keep it informed
-  // even when nothing changed, so a restarted worker relearns it.
-  chrome.runtime.sendMessage({
-    type: 'lines-monitor',
-    linesSync: { chatId: next.linesChatId,
-                 monitorEnabled: next.linesMonitorEnabled,
-                 url: next.linesMonitorUrl },
-  }).catch(() => {});
+  armLinesHeartbeat();
+}
+
+// The app keeps a minimized window open on this chat (ひとこと監視
+// モニター) so marker posts keep arriving. The page is live — new
+// posts appear on their own, nothing reloads it — so the only job
+// here is proving the window still exists. One heartbeat per
+// posting cycle is enough: the period is the app's posting
+// interval, delivered in the sync payload, and the app checks
+// liveness once per cycle, shortly before the next post is due.
+// Only the sync chat's page beats; if the beats stop (window
+// closed), the app reopens the window itself.
+let linesHeartbeatTimer = null;
+let linesHeartbeatSec = 0;
+
+function armLinesHeartbeat() {
+  const sec = Number(settings.linesHeartbeatSec) || 0;
+  if (!sec || !isLinesSyncChat()) return;
+  if (linesHeartbeatTimer && sec === linesHeartbeatSec) return;
+  const beat = () => {
+    if (!isLinesSyncChat()) return;
+    appFetch(appBaseUrl() + '/lines-heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: settings.linesChatId }),
+    }).catch(() => {});
+  };
+  if (linesHeartbeatTimer) clearInterval(linesHeartbeatTimer);
+  linesHeartbeatSec = sec;
+  beat();
+  linesHeartbeatTimer = setInterval(beat, sec * 1000);
 }
 
 async function syncSettingsFromApp() {
