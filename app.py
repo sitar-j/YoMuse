@@ -4328,6 +4328,16 @@ class AvatarWindow(QMainWindow):
         self._current_line_id = None
         self.next_line(allow_dynamic=False)
 
+    def _restart_line_timer(self):
+        # Every line change restarts the full display interval, no
+        # matter who called next_line (timer, card click, editor
+        # close, settings refresh) — otherwise a line shown by a
+        # non-timer call could be replaced almost immediately by a
+        # pending timer tick.
+        timer = getattr(self, "line_timer", None)
+        if timer is not None:
+            timer.start(self._line_interval_ms())
+
     def next_line(self, allow_dynamic=True):
         self._line_count = getattr(self, "_line_count", 0) + 1
         # Mix a live weather line in every fourth message.
@@ -4353,6 +4363,7 @@ class AvatarWindow(QMainWindow):
                 self._line_emotion = None
                 if self.state != "speaking":
                     self._apply_line_emotion()
+                self._restart_line_timer()
                 return
         line = self.store.pick(core.line_context(
             weather=getattr(self, "weather_data", None),
@@ -4368,6 +4379,7 @@ class AvatarWindow(QMainWindow):
             self._line_emotion = None
             if self.state != "speaking":
                 self._apply_line_emotion()
+            self._restart_line_timer()
             return
         self._current_line_id = line["id"]
         self._refresh_line_delete_btn()
@@ -4386,6 +4398,7 @@ class AvatarWindow(QMainWindow):
         self._line_emotion = emotion if emotion != "neutral" else None
         if self.state != "speaking":
             self._apply_line_emotion()
+        self._restart_line_timer()
 
     def _on_lines(self, report):
         # import itself happens in the server thread; here we only
