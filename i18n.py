@@ -875,4 +875,12 @@ TRANSLATIONS.setdefault('en', {}).update({
         'When enabled, the registered chat stays open in a small '
         'minimized window and new posts are imported automatically '
         '(no need to keep the tab open).',
+    '現在の感情設定: 標準5種':
+        'Current emotion setting: standard 5',
+    '現在の感情設定: 標準5種＋Extra感情（22種）':
+        'Current emotion setting: standard 5 + Extra emotions (22)',
+    '感情の種類（Extra感情の有効/無効）が登録時と異なります。'
+    '変更プロンプトで再登録してください。':
+        'The emotion set (Extra emotions on/off) differs from '
+        'registration time. Please re-register with the change prompt.',
 })

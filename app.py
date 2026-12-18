@@ -2326,6 +2326,8 @@ class SettingsDialog(QDialog):
             core.ensure_image_folders(extra_enabled=True)
         self._refresh_images()
         self._refresh_chats()
+        if hasattr(self, "emotion_state_label"):
+            self._update_mismatch()
 
     def _emotions(self):
         return core.EMOTIONS + (core.EXTRA_EMOTIONS
@@ -2564,7 +2566,11 @@ class SettingsDialog(QDialog):
             prompt_row.addWidget(btn)
         prompt_row.addStretch(1)
         link_layout.addLayout(prompt_row)
+        self.emotion_state_label = QLabel("")
+        self.emotion_state_label.setWordWrap(True)
+        link_layout.addWidget(self.emotion_state_label)
         self.mismatch_label = QLabel("")
+        self.mismatch_label.setWordWrap(True)
         link_layout.addWidget(self.mismatch_label)
         self._update_mismatch()
         layout.addWidget(link_group)
@@ -2654,9 +2660,19 @@ class SettingsDialog(QDialog):
         # Turning it off never closes a window already open.
 
     def _update_mismatch(self):
+        if self.cfg.get("extra_enabled"):
+            self.emotion_state_label.setText(
+                tr("現在の感情設定: 標準5種＋Extra感情（22種）"))
+        else:
+            self.emotion_state_label.setText(
+                tr("現在の感情設定: 標準5種"))
         if core.prompt_mismatch(self.cfg):
-            self.mismatch_label.setText(
-                tr("⚠ 未反映の変更があります。変更プロンプトを投稿してください。"))
+            text = tr("⚠ 未反映の変更があります。変更プロンプトを投稿してください。")
+            if core.prompt_emotion_mismatch(self.cfg):
+                text += "\n" + tr(
+                    "感情の種類（Extra感情の有効/無効）が登録時と異なります。"
+                    "変更プロンプトで再登録してください。")
+            self.mismatch_label.setText(text)
         else:
             self.mismatch_label.setText("")
 

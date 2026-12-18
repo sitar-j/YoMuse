@@ -1647,6 +1647,19 @@ def prompt_mismatch(cfg):
     return snap != prompt_snapshot(cfg)
 
 
+def prompt_emotion_mismatch(cfg):
+    """True when the emotion set recorded at prompt-issue time differs
+    from the current one (Extra感情 toggled since).  The prompt's
+    emotion list is baked in at issue time, so the posting chat keeps
+    using the old set until it is re-registered with the change
+    prompt.  Snapshots without the key (never recorded) do not count.
+    """
+    snap = cfg.get("lines_prompt_generated_with")
+    if not snap or "extra_enabled" not in snap:
+        return False
+    return bool(snap["extra_enabled"]) != bool(cfg.get("extra_enabled"))
+
+
 # ------------------------------------------------------- emotion images
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tiff",
                     ".tif", ".gif", ".avif"}

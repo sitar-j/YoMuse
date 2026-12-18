@@ -421,6 +421,51 @@ class MigrationTests(unittest.TestCase):
         self.assertNotIn("lines_frequency", snap)
 
 
+class PromptEmotionMismatchTests(unittest.TestCase):
+    def _cfg(self, extra, snap_extra="same"):
+        cfg = dict(PromptTests.CFG)
+        cfg["extra_enabled"] = extra
+        if snap_extra == "same":
+            cfg["lines_prompt_generated_with"] = core.prompt_snapshot(cfg)
+        elif snap_extra is None:
+            cfg["lines_prompt_generated_with"] = None
+        else:
+            snap = core.prompt_snapshot(cfg)
+            snap["extra_enabled"] = snap_extra
+            cfg["lines_prompt_generated_with"] = snap
+        return cfg
+
+    def test_snapshot_records_extra_enabled(self):
+        self.assertFalse(core.prompt_snapshot(
+            self._cfg(False))["extra_enabled"])
+        self.assertTrue(core.prompt_snapshot(
+            self._cfg(True))["extra_enabled"])
+
+    def test_no_snapshot_no_emotion_mismatch(self):
+        cfg = self._cfg(True, snap_extra=None)
+        self.assertFalse(core.prompt_emotion_mismatch(cfg))
+
+    def test_snapshot_without_key_no_emotion_mismatch(self):
+        cfg = self._cfg(True)
+        snap = dict(cfg["lines_prompt_generated_with"])
+        del snap["extra_enabled"]
+        cfg["lines_prompt_generated_with"] = snap
+        self.assertFalse(core.prompt_emotion_mismatch(cfg))
+
+    def test_matching_extra_no_emotion_mismatch(self):
+        for extra in (False, True):
+            cfg = self._cfg(extra)
+            self.assertFalse(core.prompt_emotion_mismatch(cfg))
+            self.assertFalse(core.prompt_mismatch(cfg))
+
+    def test_toggled_extra_is_emotion_mismatch(self):
+        for recorded, current in ((False, True), (True, False)):
+            cfg = self._cfg(current, snap_extra=recorded)
+            self.assertTrue(core.prompt_emotion_mismatch(cfg))
+            # An emotion difference always implies a general mismatch.
+            self.assertTrue(core.prompt_mismatch(cfg))
+
+
 class ProfileTests(unittest.TestCase):
     def test_round_trip_multiple_and_delete(self):
         with tempfile.TemporaryDirectory() as td:
