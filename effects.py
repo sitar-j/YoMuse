@@ -22,7 +22,7 @@ TRANSITION_EFFECTS = ["crossfade", "zoom", "wipe", "grid", "shutter",
 # Flow form only: how long the last frame of a finished animation loop
 # stays on screen, fading out over the restarted loop, so the loop
 # seam does not jump even for assets whose first/last frames differ.
-SEAM_FADE_MS = 350
+SEAM_FADE_MS = 600
 
 
 def _ease(t):
