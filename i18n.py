@@ -849,30 +849,3 @@ TRANSLATIONS.setdefault('en', {}).update({
     '（今の条件に合うひとことがありません）':
         '(No one-liner matches the current conditions)',
 })
-
-# Speaking state image, lines chat registration and monitor (1.10).
-TRANSLATIONS.setdefault('en', {}).update({
-    '会話中': 'In conversation',
-    '会話中画像は任意です。登録すると、読み上げ中だけその画像を表示します。'
-    '「流す」を選ぶとアニメーション画像をそのまま再生します。':
-        'The in-conversation image is optional. When registered, it is '
-        'shown only while reading aloud. Choose "Flow" to play an '
-        'animated image as-is.',
-    '現在の形': 'Normal',
-    '流す': 'Flow',
-    '流す: アニメーション画像（GIF/WebP）をそのまま再生し、'
-    '拡大縮小や揺れを重ねません。':
-        'Flow: plays an animated image (GIF/WebP) as-is, without '
-        'scaling or swaying on top.',
-    '連携チャット': 'Linked chat',
-    '登録済み: {title}': 'Registered: {title}',
-    '未登録': 'Not registered',
-    '現在のチャットを連携先に登録': 'Register current chat as the link target',
-    '解除': 'Clear',
-    'ひとこと監視モニターを使う': 'Use the one-liner monitor',
-    '有効にすると、登録したチャットを小さな最小化ウィンドウで開いて、'
-    '新しい投稿を自動で取り込みます（タブを開いておく必要がなくなります）。':
-        'When enabled, the registered chat stays open in a small '
-        'minimized window and new posts are imported automatically '
-        '(no need to keep the tab open).',
-})
