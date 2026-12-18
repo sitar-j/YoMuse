@@ -854,16 +854,17 @@ TRANSLATIONS.setdefault('en', {}).update({
 TRANSLATIONS.setdefault('en', {}).update({
     '会話中': 'In conversation',
     '会話中画像は任意です。登録すると、読み上げ中だけその画像を表示します。'
-    '「流す」を選ぶとアニメーション画像をそのまま再生します。':
+    '表示方法は自動が既定で、静止画にはエフェクト、アニメーション'
+    '（GIF/WebP）はそのまま再生になります。':
         'The in-conversation image is optional. When registered, it is '
-        'shown only while reading aloud. Choose "Flow" to play an '
-        'animated image as-is.',
-    '現在の形': 'Normal',
-    '流す': 'Flow',
-    '流す: アニメーション画像（GIF/WebP）をそのまま再生し、'
-    '拡大縮小や揺れを重ねません。':
-        'Flow: plays an animated image (GIF/WebP) as-is, without '
-        'scaling or swaying on top.',
+        'shown only while reading aloud. The display form defaults to '
+        'Auto: effects for stills, play-as-is for animations (GIF/WebP).',
+    '静止画用効果': 'Still effects',
+    'アニメーション用効果': 'Animation effects',
+    '自動: 画像ごとに判定します（静止画にはエフェクト、'
+    'アニメーションはそのまま再生）。':
+        'Auto: decides per image (effects for stills, play-as-is '
+        'for animations).',
     '連携チャット': 'Linked chat',
     '登録済み: {title}': 'Registered: {title}',
     '未登録': 'Not registered',

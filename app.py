@@ -2282,7 +2282,8 @@ class SettingsDialog(QDialog):
             "思考中画像は任意です。登録すると、思考中だけその画像を表示します。")))
         layout.addWidget(QLabel(tr(
             "会話中画像は任意です。登録すると、読み上げ中だけその画像を表示します。"
-            "「流す」を選ぶとアニメーション画像をそのまま再生します。")))
+            "表示方法は自動が既定で、静止画にはエフェクト、アニメーション"
+            "（GIF/WebP）はそのまま再生になります。")))
         self.image_rows_host = QWidget()
         self.image_rows = QVBoxLayout(self.image_rows_host)
         scroll = QScrollArea()
@@ -2376,18 +2377,19 @@ class SettingsDialog(QDialog):
             else:
                 count = QLabel(tr("未登録（通常で代用）"))
             row.addWidget(count)
-            if emotion == "speaking":
+            if emotion in core.STATE_IMAGE_STATES:
                 form = QComboBox()
-                form.addItem(tr("現在の形"), "normal")
-                form.addItem(tr("流す"), "flow")
-                form.setCurrentIndex(
-                    1 if core.state_image_flow(self.cfg, "speaking") else 0)
+                form.addItem(tr("自動"), "auto")
+                form.addItem(tr("静止画用効果"), "still")
+                form.addItem(tr("アニメーション用効果"), "animation")
+                form.setCurrentIndex(max(0, form.findData(
+                    core.state_image_form(self.cfg, emotion))))
                 form.setToolTip(tr(
-                    "流す: アニメーション画像（GIF/WebP）をそのまま再生し、"
-                    "拡大縮小や揺れを重ねません。"))
+                    "自動: 画像ごとに判定します（静止画にはエフェクト、"
+                    "アニメーションはそのまま再生）。"))
                 form.currentIndexChanged.connect(
-                    lambda _idx=0, f=form:
-                    self._set_state_image_flow(f.currentData() == "flow"))
+                    lambda _idx=0, f=form, em=emotion:
+                    self._set_state_image_form(em, f.currentData()))
                 row.addWidget(form)
             row.addStretch(1)
             edit = QPushButton(tr("編集"))
@@ -2403,8 +2405,10 @@ class SettingsDialog(QDialog):
         if getattr(self, "main", None) is not None and hasattr(self.main, "refresh_from_settings"):
             self.main.refresh_from_settings()
 
-    def _set_state_image_flow(self, flow):
-        self.cfg.setdefault("state_image_flow", {})["speaking"] = bool(flow)
+    def _set_state_image_form(self, state, mode):
+        if mode not in core.STATE_IMAGE_FORMS:
+            mode = "auto"
+        self.cfg.setdefault("state_image_form", {})[state] = mode
         core.save_json(CONFIG_PATH, self.cfg)
         if getattr(self, "main", None) is not None and hasattr(self.main, "refresh_from_settings"):
             self.main.refresh_from_settings()
@@ -2494,7 +2498,7 @@ class SettingsDialog(QDialog):
         post_row.addSpacing(18)
         post_row.addWidget(QLabel(tr("1回の件数")))
         self.lines_count = QSpinBox()
-        self.lines_count.setRange(1, 10)
+        self.lines_count.setRange(3, 10)
         self.lines_count.setValue(schedule["count"])
         post_row.addWidget(self.lines_count)
         post_row.addStretch(1)
@@ -4281,16 +4285,16 @@ class AvatarWindow(QMainWindow):
             existing = core.emotion_image_paths(self.cfg, "speaking")
             if existing:
                 slot = "speaking"
-        # Flow form applies only while the speaking slot is on screen;
-        # every other slot keeps the normal motion/bob painting.
-        self.face_canvas.flow_mode = (
-            slot == "speaking"
-            and core.state_image_flow(self.cfg, "speaking"))
         if not existing:
             existing = core.emotion_image_paths(self.cfg, self.emotion)
         if not existing:
             existing = core.emotion_image_paths(self.cfg, "neutral")
             slot = "neutral"
+        # Display form comes from the slot's setting; "auto" (the
+        # default for slots without one) lets the canvas decide per
+        # image — stills get the motion effects, animations play
+        # as-is with the border colour cycle.
+        self.face_canvas.form_mode = core.state_image_form(self.cfg, slot)
         if existing:
             # Keep the same picture until the emotion/state slot changes.
             if getattr(self, "_face_emotion", None) != slot or \
@@ -4347,7 +4351,8 @@ class AvatarWindow(QMainWindow):
         t = time.time() - self._anim_start
         if hasattr(self, "face_canvas"):
             if self.state == "speaking" and \
-                    not getattr(self.face_canvas, "flow_mode", False):
+                    not getattr(self.face_canvas, "animation_treatment",
+                                False):
                 phase = (t / 0.46) % 1.0
                 wave = 0.5 - 0.5 * math.cos(phase * 2 * math.pi)
                 self.face_canvas.bob_scale = 1.0 + 0.04 * wave
@@ -4369,7 +4374,13 @@ class AvatarWindow(QMainWindow):
             self.wave.phase = t
             self.wave.update()
         if hasattr(self, "face_frame"):
-            if self.state in ("thinking", "speaking"):
+            # Animation-side effect: while an animated image plays
+            # under the animation treatment (any slot), the frame
+            # border slowly cycles colour, as it already does for
+            # the thinking/speaking states.
+            anim_fx = hasattr(self, "face_canvas") and \
+                getattr(self.face_canvas, "animation_fx_active", False)
+            if self.state in ("thinking", "speaking") or anim_fx:
                 hue = int((t * 40) % 360)
                 color = QColor.fromHsv((260 + hue // 6) % 360, 140, 240)
                 border = color.name()

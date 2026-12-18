@@ -82,7 +82,7 @@ DEFAULT_CONFIG = {
     },
     "apps": [],                # [{name,path,args,workdir,delay,minimized,close_on_exit,enabled,health_port}]
     "emotion_images": {},      # emotion -> [paths]
-    "state_image_flow": {},    # state slot -> True = play as-is (flow)
+    "state_image_form": {},    # state slot -> auto|still|animation
     "chat_base_emotions": {},  # chat_id -> {label, emotion}
     "base_emotion": "neutral",
     "emotion_detection": True,
@@ -132,7 +132,7 @@ DEFAULT_CONFIG = {
     # free interval/count settings below when a config predates them
     "lines_interval_value": 7,
     "lines_interval_unit": "days",   # hours | days
-    "lines_count": 10,               # lines per recurring post, 1..10
+    "lines_count": 10,               # lines per recurring post, 3..10
     "lines_mode": "public",          # private | public | mix
     "lines_max": 200,                # cap on unlocked one-liners
     "active_profile": None,          # profile the settings last matched
@@ -182,6 +182,17 @@ def load_config(path=None):
     # migrations
     if cfg.pop("nsfw_enabled", False):
         cfg["extra_enabled"] = True
+    # State-image display form (1.10): the per-slot bool
+    # state_image_flow becomes the 3-way state_image_form.  Legacy
+    # True meant 流す (play as-is) -> "animation"; False meant
+    # 現在の形 -> "auto" (the per-image decision is the new default).
+    # An explicit state_image_form entry always wins.
+    legacy_flow = cfg.pop("state_image_flow", None)
+    if isinstance(legacy_flow, dict):
+        form = cfg.setdefault("state_image_form", {})
+        if isinstance(form, dict):
+            for slot, flow in legacy_flow.items():
+                form.setdefault(slot, "animation" if flow else "auto")
     if cfg.get("image_fit") == "cover":
         cfg["image_fit"] = "pan_scan"
     elif cfg.get("image_fit") == "contain":
@@ -190,8 +201,8 @@ def load_config(path=None):
     # One-liner posting schedule (1.04): free interval/count settings
     # replace the weekly20/daily10 presets.  A config that only has
     # the legacy preset keeps its cadence (weekly20 -> every 7 days,
-    # daily10 -> every day; the per-post count is clamped to the new
-    # 1..10 range, so both presets land on 10).
+    # daily10 -> every day; the per-post count is clamped to the
+    # 3..10 range, so both presets land on 10).
     if "lines_interval_value" not in user and \
             "lines_interval_unit" not in user:
         legacy = {"weekly20": (7, "days"), "daily10": (1, "days")}
@@ -201,7 +212,14 @@ def load_config(path=None):
         cfg["lines_interval_unit"] = unit
     if "lines_count" not in user:
         preset = FREQUENCY_PRESETS.get(cfg.get("lines_frequency"), {})
-        cfg["lines_count"] = max(1, min(10, int(preset.get("count", 10))))
+        cfg["lines_count"] = max(3, min(10, int(preset.get("count", 10))))
+    # Per-post count floor (1.10): the minimum is 3 — with only one
+    # or two lines per post the generator fell back to the same set
+    # phrase every time.  A stored 1 or 2 is raised to 3.
+    try:
+        cfg["lines_count"] = max(3, min(10, int(cfg.get("lines_count", 10))))
+    except (TypeError, ValueError):
+        cfg["lines_count"] = 10
 
     # Avatar motion: breathing is the fresh-install default. Existing
     # configs that explicitly enabled Ken Burns keep it; explicitly
@@ -459,7 +477,7 @@ def lines_schedule(cfg):
     Returns {"value": int, "unit": "hours"|"days", "count": int}.
     Configs that only carry the legacy lines_frequency preset are
     migrated (weekly20 -> 7 days, daily10 -> 1 day, count clamped
-    to 1..10), matching the load_config migration.
+    to 3..10), matching the load_config migration.
     """
     cfg = cfg or {}
     legacy = {"weekly20": (7, "days"), "daily10": (1, "days")}
@@ -475,7 +493,7 @@ def lines_schedule(cfg):
     except (TypeError, ValueError):
         count = 10
     return {"value": value, "unit": unit,
-            "count": max(1, min(10, count))}
+            "count": max(3, min(10, count))}
 
 
 def lines_mode(cfg):
@@ -1678,11 +1696,26 @@ def ensure_image_folders(extra_enabled=False):
         image_dir(emotion).mkdir(parents=True, exist_ok=True)
 
 
-def state_image_flow(cfg, state):
-    """True when a state-image slot is in 流す (flow) form: animated
-    images play as-is, without Ken Burns / breathing / bob on top.
-    Only meaningful for slots in STATE_IMAGE_STATES."""
-    return bool(((cfg or {}).get("state_image_flow") or {}).get(state, False))
+STATE_IMAGE_FORMS = ("auto", "still", "animation")
+
+
+def state_image_form(cfg, state):
+    """Display form of an image slot: "auto" (the default — decided
+    per image: stills get the motion effects, animations play
+    as-is), "still" （静止画用効果 — force the motion treatment) or
+    "animation" （アニメーション用効果 — force play-as-is).
+
+    A legacy state_image_flow bool is honoured when no form is
+    recorded for the slot: True -> "animation", False -> "auto",
+    matching the load_config migration."""
+    cfg = cfg or {}
+    form = ((cfg.get("state_image_form") or {}).get(state))
+    if form in STATE_IMAGE_FORMS:
+        return form
+    legacy = ((cfg.get("state_image_flow") or {}).get(state))
+    if legacy is not None:
+        return "animation" if legacy else "auto"
+    return "auto"
 
 
 def pick_state_image(paths, current):

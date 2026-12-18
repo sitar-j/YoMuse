@@ -19,9 +19,10 @@ KEN_BURNS_PATTERNS = ["linear", "arc", "wave", "spiral_in", "zigzag",
 TRANSITION_EFFECTS = ["crossfade", "zoom", "wipe", "grid", "shutter",
                       "slide", "fade_black"]
 
-# Flow form only: how long the last frame of a finished animation loop
-# stays on screen, fading out over the restarted loop, so the loop
-# seam does not jump even for assets whose first/last frames differ.
+# Animation treatment only: how long the last frame of a finished
+# animation loop stays on screen, fading out over the restarted
+# loop, so the loop seam does not jump even for assets whose
+# first/last frames differ.
 SEAM_FADE_MS = 600
 
 
@@ -53,10 +54,13 @@ class FaceCanvas(QWidget):
         self._motion_started = False
         self.bob_scale = 1.0
         self.bob_dy = 0.0
-        # Flow form (流す): the current image plays as-is — no Ken
-        # Burns, no breathing, no speaking bob layered on top. Set by
-        # the app while a flow-mode state image (e.g. 会話中) is shown.
-        self.flow_mode = False
+        # Display form of the slot on screen, set by the app:
+        # "auto" (decide per image — stills get the motion effects,
+        # animations play as-is), "still" （静止画用効果, force the
+        # motion treatment) or "animation" （アニメーション用効果,
+        # force play-as-is: no Ken Burns, no breathing, no speaking
+        # bob layered on top).
+        self.form_mode = "auto"
         self.placeholder = ""
         self._movie = None
         self._movie_path = None
@@ -65,10 +69,41 @@ class FaceCanvas(QWidget):
         # completes one full loop (frame number wraps to the start).
         # The app uses it to rotate multi-image state slots.
         self.cycle_callback = None
-        # Loop-seam fade (flow form only): the pre-wrap frame kept as
-        # a fading overlay over the restarted loop, and when it began.
+        # Loop-seam fade (animation treatment only): the pre-wrap
+        # frame kept as a fading overlay over the restarted loop,
+        # and when it began.
         self._seam_pixmap = None
         self._seam_start = None
+
+    # ----------------------------------------------- display form
+    @property
+    def animation_treatment(self):
+        """True when the current image is treated as an animation:
+        played as-is, with no Ken Burns / breathing / bob on top.
+        The "animation" form forces it, the "still" form forbids
+        it, and "auto" decides per image (a running QMovie means
+        the image is animated)."""
+        if self.form_mode == "animation":
+            return True
+        if self.form_mode == "still":
+            return False
+        return self._movie is not None
+
+    @property
+    def animation_fx_active(self):
+        """True while an animated image is shown under the animation
+        treatment — the app cycles the face frame's border colour
+        in this state (animation-side effect)."""
+        return self.animation_treatment and self._movie is not None
+
+    @property
+    def flow_mode(self):
+        """Legacy alias: the effective play-as-is treatment."""
+        return self.animation_treatment
+
+    @flow_mode.setter
+    def flow_mode(self, value):
+        self.form_mode = "animation" if value else "still"
 
     # ---------------------------------------------------------- API
     def _stop_movie(self):
@@ -91,10 +126,11 @@ class FaceCanvas(QWidget):
     def _seam_fade_opacity(self, now=None):
         """Opacity of the loop-seam overlay, 0 when no fade is live.
 
-        Only flow form smooths the seam: other forms layer Ken Burns
-        / breathing / bob over the loop anyway, so the hard cut there
-        is part of the existing look and stays untouched."""
-        if not self.flow_mode or self._seam_pixmap is None \
+        Only the animation treatment smooths the seam: the still
+        treatment layers Ken Burns / breathing / bob over the loop
+        anyway, so the hard cut there is part of the existing look
+        and stays untouched."""
+        if not self.animation_treatment or self._seam_pixmap is None \
                 or self._seam_start is None:
             return 0.0
         if now is None:
@@ -121,11 +157,12 @@ class FaceCanvas(QWidget):
         self._movie_last_frame = _frame
         if self._movie is None:
             return
-        if wrapped and self.flow_mode \
+        if wrapped and self.animation_treatment \
                 and self._movie is movie_before \
                 and self._movie_path == path_before \
                 and not last_pix.isNull():
-            # The same animation looped in flow form: fade its last
+            # The same animation looped under the animation
+            # treatment: fade its last
             # frame out over the restarted loop so the seam does not
             # jump. When the cycle callback swapped the image on this
             # wrap instead, set_image's normal transition already
@@ -163,8 +200,10 @@ class FaceCanvas(QWidget):
             self._previous = QPixmap()
             self._previous_state = None
         self._current = pix
-        # Animated GIF/WebP: QMovie supplies each frame; the existing
-        # breathing/Ken Burns/bob/transition painting applies on top.
+        # Animated GIF/WebP: QMovie supplies each frame. Under the
+        # still treatment the breathing/Ken Burns/bob painting
+        # applies on top; under the animation treatment (the "auto"
+        # default for animated images) frames play as-is.
         if path and Path(path).suffix.lower() in (".gif", ".webp"):
             movie = QMovie(path)
             if movie.isValid() and movie.frameCount() != 1:
@@ -271,7 +310,7 @@ class FaceCanvas(QWidget):
         elapsed = now - state["image_start"]
         phase = (elapsed % (cycle * 2)) / cycle
         t = phase if phase <= 1.0 else 2.0 - phase
-        if self.flow_mode:
+        if self.animation_treatment:
             # Play the (animated) image as-is: identity transform and
             # no bob, whatever the motion settings say.
             scale, dx, dy = 1.0, 0.0, 0.0
@@ -349,10 +388,11 @@ class FaceCanvas(QWidget):
 
         if self._previous.isNull() or progress >= 1.0:
             self._draw_pixmap(painter, self._current, rect)
-            # Flow-form loop seam: the previous loop's last frame
-            # fades out over the restarted animation. _draw_pixmap
-            # uses the identity transform in flow mode, so the fade
-            # adds no Ken Burns / bob / scale of its own.
+            # Animation-treatment loop seam: the previous loop's
+            # last frame fades out over the restarted animation.
+            # _draw_pixmap uses the identity transform under the
+            # animation treatment, so the fade adds no Ken Burns /
+            # bob / scale of its own.
             seam_opacity = self._seam_fade_opacity()
             if seam_opacity > 0.0:
                 self._draw_pixmap(painter, self._seam_pixmap, rect,

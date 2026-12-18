@@ -1,6 +1,6 @@
 """Focused tests for the 1.10 additions: the 会話中 (speaking)
 state-image slot, the one-liner chat registration sync payload,
-the monitor launch decisions, and the state-image flow flag.
+the monitor launch decisions, and the state-image display form.
 
 Stdlib unittest, no GUI and no network:
 
@@ -38,20 +38,95 @@ class SpeakingSlotTests(unittest.TestCase):
         self.assertIsInstance(core.emotion_image_paths(cfg, "speaking"), list)
 
 
-class FlowFlagTests(unittest.TestCase):
-    def test_default_is_normal_form(self):
+class FormModeTests(unittest.TestCase):
+    """The per-slot display form is 3-way: auto (per-image decision,
+    the default) / still （静止画用効果） / animation （アニメーション
+    用効果）.  The legacy bool state_image_flow migrates: True meant
+    流す -> "animation", False meant 現在の形 -> "auto"."""
+
+    def test_default_is_auto(self):
         cfg = core.load_config("/nonexistent/config.json")
-        self.assertEqual(cfg["state_image_flow"], {})
-        self.assertFalse(core.state_image_flow(cfg, "speaking"))
+        self.assertEqual(cfg["state_image_form"], {})
+        self.assertNotIn("state_image_flow", cfg)
+        self.assertEqual(core.state_image_form(cfg, "speaking"), "auto")
 
-    def test_flow_flag_roundtrip(self):
-        cfg = {"state_image_flow": {"speaking": True}}
-        self.assertTrue(core.state_image_flow(cfg, "speaking"))
-        self.assertFalse(core.state_image_flow(cfg, "thinking"))
+    def test_form_roundtrip(self):
+        cfg = {"state_image_form": {"speaking": "still",
+                                    "thinking": "animation"}}
+        self.assertEqual(core.state_image_form(cfg, "speaking"), "still")
+        self.assertEqual(core.state_image_form(cfg, "thinking"),
+                         "animation")
+        self.assertEqual(core.state_image_form(cfg, "joy"), "auto")
 
-    def test_flow_flag_tolerates_missing_config(self):
-        self.assertFalse(core.state_image_flow({}, "speaking"))
-        self.assertFalse(core.state_image_flow(None, "speaking"))
+    def test_invalid_form_degrades_to_auto(self):
+        cfg = {"state_image_form": {"speaking": "flow"}}
+        self.assertEqual(core.state_image_form(cfg, "speaking"), "auto")
+
+    def test_legacy_flow_flag_honoured_on_raw_dicts(self):
+        # Dicts that never went through load_config (tests, partial
+        # configs) still resolve through the legacy bool.
+        cfg = {"state_image_flow": {"speaking": True,
+                                    "thinking": False}}
+        self.assertEqual(core.state_image_form(cfg, "speaking"),
+                         "animation")
+        self.assertEqual(core.state_image_form(cfg, "thinking"), "auto")
+
+    def test_legacy_flow_migrates_on_load(self):
+        import json
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "config.json"
+            path.write_text(json.dumps(
+                {"state_image_flow": {"speaking": True,
+                                      "thinking": False}}),
+                encoding="utf-8")
+            cfg = core.load_config(str(path))
+        self.assertNotIn("state_image_flow", cfg)
+        self.assertEqual(cfg["state_image_form"],
+                         {"speaking": "animation", "thinking": "auto"})
+
+    def test_explicit_form_wins_over_legacy(self):
+        import json
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "config.json"
+            path.write_text(json.dumps(
+                {"state_image_flow": {"speaking": True},
+                 "state_image_form": {"speaking": "still"}}),
+                encoding="utf-8")
+            cfg = core.load_config(str(path))
+        self.assertEqual(core.state_image_form(cfg, "speaking"), "still")
+
+    def test_form_tolerates_missing_config(self):
+        self.assertEqual(core.state_image_form({}, "speaking"), "auto")
+        self.assertEqual(core.state_image_form(None, "speaking"), "auto")
+
+
+class LinesCountFloorTests(unittest.TestCase):
+    """The per-post count minimum is 3 (was 1): with one or two
+    lines per post the generator repeated the same set phrase."""
+
+    def test_schedule_clamps_below_floor(self):
+        base = {"lines_interval_value": 1, "lines_interval_unit": "hours"}
+        for stored, expected in ((1, 3), (2, 3), (3, 3), (7, 7),
+                                 (10, 10), (25, 10)):
+            with self.subTest(stored=stored):
+                cfg = dict(base, lines_count=stored)
+                self.assertEqual(core.lines_schedule(cfg)["count"],
+                                 expected)
+
+    def test_load_config_raises_stored_floor(self):
+        import json
+        for stored, expected in ((1, 3), (2, 3), (5, 5)):
+            with self.subTest(stored=stored):
+                with tempfile.TemporaryDirectory() as td:
+                    path = Path(td) / "config.json"
+                    path.write_text(json.dumps({"lines_count": stored}),
+                                    encoding="utf-8")
+                    cfg = core.load_config(str(path))
+                self.assertEqual(cfg["lines_count"], expected)
+
+    def test_prompt_snapshot_uses_floor(self):
+        snap = core.prompt_snapshot({"lines_count": 1})
+        self.assertEqual(snap["lines_count"], 3)
 
 
 class RotationTests(unittest.TestCase):

@@ -237,5 +237,68 @@ class LoopSeamFade(unittest.TestCase):
         self.assertIsNone(self.canvas._seam_pixmap)
 
 
+class DisplayFormTests(unittest.TestCase):
+    """The display form is per-slot config on the canvas: "auto"
+    decides per image (a running movie = animation treatment),
+    "still" forces the motion treatment, "animation" forces
+    play-as-is.  The seam fade and the border-cycle flag follow
+    the effective treatment."""
+
+    def setUp(self):
+        self.now = 3000.0
+        self._real_time = effects.time.time
+        effects.time.time = lambda: self.now
+        self._real_pixmap = effects.QPixmap
+        effects.QPixmap = _FramePixmap
+        self.canvas = effects.FaceCanvas()
+        self.canvas._current = _QPixmap("last.png")
+
+    def tearDown(self):
+        effects.time.time = self._real_time
+        effects.QPixmap = self._real_pixmap
+
+    def _arm_movie(self):
+        self.canvas._movie = _FakeMovie()
+        self.canvas._movie_path = "a.webp"
+        self.canvas._movie_last_frame = 7
+
+    def test_default_form_is_auto(self):
+        self.assertEqual(self.canvas.form_mode, "auto")
+        # No movie running: a still gets the still treatment.
+        self.assertFalse(self.canvas.animation_treatment)
+        self.assertFalse(self.canvas.animation_fx_active)
+
+    def test_auto_treats_movie_as_animation(self):
+        self._arm_movie()
+        self.assertTrue(self.canvas.animation_treatment)
+        self.assertTrue(self.canvas.animation_fx_active)
+        # ... and the loop seam fade applies in auto mode too.
+        self.canvas._movie_frame_changed(0)
+        self.assertIsNotNone(self.canvas._seam_pixmap)
+
+    def test_manual_still_forces_motion_treatment_on_movie(self):
+        self._arm_movie()
+        self.canvas.form_mode = "still"
+        self.assertFalse(self.canvas.animation_treatment)
+        self.assertFalse(self.canvas.animation_fx_active)
+        self.canvas._movie_frame_changed(0)
+        self.assertIsNone(self.canvas._seam_pixmap)
+
+    def test_manual_animation_on_still_has_no_border_fx(self):
+        # Play-as-is is forced, but the border colour cycle is an
+        # animation-side effect: no movie, no cycle.
+        self.canvas.form_mode = "animation"
+        self.assertTrue(self.canvas.animation_treatment)
+        self.assertFalse(self.canvas.animation_fx_active)
+
+    def test_flow_mode_property_compat(self):
+        self.canvas.flow_mode = True
+        self.assertEqual(self.canvas.form_mode, "animation")
+        self.assertTrue(self.canvas.flow_mode)
+        self.canvas.flow_mode = False
+        self.assertEqual(self.canvas.form_mode, "still")
+        self.assertFalse(self.canvas.flow_mode)
+
+
 if __name__ == "__main__":
     unittest.main()
