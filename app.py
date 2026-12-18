@@ -51,7 +51,7 @@ HERE = (Path(sys.executable).resolve().parent
 CONFIG_PATH = HERE / "config.json"
 APP_NAME = "YoMuse"
 GADGET_NAME = "YoMuse Home"
-APP_VERSION = "1.03"
+APP_VERSION = "1.04"
 
 # Four layouts only: monitor orientation does not matter, the window
 # shape does. 2 columns (face right/left) or 2 rows (face top/bottom).
@@ -391,12 +391,12 @@ class LinesEditor(QDialog):
         self.setWindowTitle(tr("ひとこと編集"))
         self.resize(980, 560)
         layout = QVBoxLayout(self)
-        self.table = QTableWidget(0, 7)
+        self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels(
-            [tr("本文"), tr("カテゴリ"), tr("感情"), tr("条件"), tr("ロック"), tr("有効"), ""])
+            [tr("本文"), tr("カテゴリ"), tr("感情"), tr("条件"), tr("公開範囲"), tr("ロック"), tr("有効"), ""])
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.Stretch)
-        for col, width in [(1, 100), (2, 90), (3, 190), (4, 48), (5, 48), (6, 40)]:
+        for col, width in [(1, 100), (2, 90), (3, 190), (4, 110), (5, 48), (6, 48), (7, 40)]:
             self.table.setColumnWidth(col, width)
         self.table.itemChanged.connect(self._cell_changed)
         layout.addWidget(self.table)
@@ -432,7 +432,7 @@ class LinesEditor(QDialog):
         for i, line in enumerate(self.store.lines):
             values = [line["text"], line["category"],
                       emotion_label(line["emotion"]),
-                      ", ".join(line.get("conditions") or []), "", ""]
+                      ", ".join(line.get("conditions") or []), "", "", ""]
             for j, v in enumerate(values):
                 item = QTableWidgetItem(v)
                 if j != 0 or line["locked"]:
@@ -444,7 +444,7 @@ class LinesEditor(QDialog):
             lock_btn.setFlat(True)
             lock_btn.clicked.connect(
                 lambda _=False, r=i: self._lock_clicked(r))
-            self.table.setCellWidget(i, 4, lock_btn)
+            self.table.setCellWidget(i, 5, lock_btn)
             check = QCheckBox()
             check.setChecked(bool(line["enabled"]))
             holder = QWidget()
@@ -454,7 +454,7 @@ class LinesEditor(QDialog):
             holder_layout.addWidget(check)
             check.toggled.connect(
                 lambda on, r=i: self._enabled_checked(r, on))
-            self.table.setCellWidget(i, 5, holder)
+            self.table.setCellWidget(i, 6, holder)
             combo = QComboBox()
             combo.addItems(core.CATEGORIES)
             combo.setCurrentText(line["category"])
@@ -484,14 +484,32 @@ class LinesEditor(QDialog):
                 lambda _idx, r=i, c=combo: self._combo_changed(
                     r, 2, c.currentData()))
             self.table.setCellWidget(i, 2, combo)
+            scope = QComboBox()
+            scope.addItem("public", "public")
+            scope.addItem("private", "private")
+            if line.get("scope") == "tips":
+                # "tips" is reserved for the shipped default tips:
+                # shown for those lines only, never selectable.
+                scope.addItem("tips", "tips")
+                tip_item = scope.model().item(scope.count() - 1)
+                if tip_item is not None:
+                    tip_item.setEnabled(False)
+            scope.setCurrentIndex(
+                max(0, scope.findData(line.get("scope", "public"))))
+            scope.setEnabled(
+                not line["locked"] and line.get("scope") != "tips")
+            scope.currentIndexChanged.connect(
+                lambda _idx, r=i, c=scope: self._scope_changed(
+                    r, c.currentData()))
+            self.table.setCellWidget(i, 4, scope)
             if line["locked"]:
-                self.table.removeCellWidget(i, 6)
+                self.table.removeCellWidget(i, 7)
                 continue
             delete_btn = QPushButton("×")
             delete_btn.setFocusPolicy(Qt.NoFocus)
             delete_btn.pressed.connect(
                 lambda r=i: self._delete_row(r))
-            self.table.setCellWidget(i, 6, delete_btn)
+            self.table.setCellWidget(i, 7, delete_btn)
 
     def _lock_clicked(self, row):
         if not (0 <= row < len(self.store.lines)):
@@ -514,6 +532,16 @@ class LinesEditor(QDialog):
             return
         if col == 2:
             line["emotion"] = value
+            self.store.save()
+
+    def _scope_changed(self, row, value):
+        if not (0 <= row < len(self.store.lines)):
+            return
+        line = self.store.lines[row]
+        if line["locked"] or line.get("scope") == "tips":
+            return
+        if value in ("private", "public"):
+            line["scope"] = value
             self.store.save()
 
     def _category_changed(self, row, value):
@@ -599,13 +627,13 @@ class LinesEditor(QDialog):
         line = self.store.lines[row]
         if col == 0 and not line["locked"] and item.text().strip():
             line["text"] = item.text().strip()
-        elif col == 4:
+        elif col == 5:
             if item.checkState() == Qt.Checked:
                 line["locked"] = True
                 self.refresh()
             else:
                 item.setCheckState(Qt.Checked)
-        elif col == 5:
+        elif col == 6:
             line["enabled"] = item.checkState() == Qt.Checked
         else:
             return
@@ -628,6 +656,18 @@ class LinesEditor(QDialog):
                                     if self.cfg.get("extra_enabled") else [])
         for e in emotions:
             emotion.addItem(emotion_label(e), e)
+        scope = QComboBox()
+        scope.addItem("public", "public")
+        scope.addItem("private", "private")
+        if initial and initial.get("scope") == "tips":
+            # "tips" is reserved for the shipped default tips: shown
+            # for those lines only and not selectable, so an unrelated
+            # edit keeps the line's scope untouched.
+            scope.addItem("tips", "tips")
+            tip_item = scope.model().item(scope.count() - 1)
+            if tip_item is not None:
+                tip_item.setEnabled(False)
+            scope.setEnabled(False)
         cond_box = QWidget()
         cond_layout = QVBoxLayout(cond_box)
         cond_layout.setContentsMargins(0, 0, 0, 0)
@@ -659,11 +699,14 @@ class LinesEditor(QDialog):
                                         if initial["emotion"] in emotions else 0))
             rebuild_conditions(initial["category"],
                                initial.get("conditions") or [])
+            scope.setCurrentIndex(max(
+                0, scope.findData(initial.get("scope", "public"))))
             locked.setChecked(initial["locked"])
             enabled.setChecked(initial["enabled"])
         form.addRow(tr("本文"), text)
         form.addRow(tr("カテゴリ"), category)
         form.addRow(tr("感情"), emotion)
+        form.addRow(tr("公開範囲"), scope)
         if not initial:
             rebuild_conditions(category.currentText())
         form.addRow(tr("条件"), cond_box)
@@ -685,6 +728,7 @@ class LinesEditor(QDialog):
                 "category": cat,
                 "conditions": conditions,
                 "emotion": emotion.currentData(),
+                "scope": scope.currentData(),
                 "scene": (conditions[0] if cat == "time"
                           and len(conditions) == 1 else "any"),
                 "locked": locked.isChecked(),
@@ -959,10 +1003,18 @@ class ImageEditDialog(QDialog):
         self._refresh()
 
 
-def play_test_voice(parent, voice_cfg, name, set_status):
-    """Synthesize and play a test utterance in a thread."""
-    text = tr("こんにちは、{name}です。声のテストです。",
-              name=name or "YoMuse")
+def play_test_voice(parent, voice_cfg, name, set_status, side="agent"):
+    """Synthesize and play a test utterance in a thread.
+
+    The agent side introduces itself by the avatar name; the user
+    side uses a neutral phrase instead (a self-introduction sounds
+    odd spoken in the user's own voice).
+    """
+    if side == "user":
+        text = tr("声のテストです。こんな感じの声で読み上げます。")
+    else:
+        text = tr("こんにちは、{name}です。声のテストです。",
+                  name=name or "YoMuse")
     play_voice_text(parent, voice_cfg, text, set_status)
 
 
@@ -1057,6 +1109,9 @@ class SettingsDialog(QDialog):
         about.clicked.connect(
             lambda: AboutDialog(self.cfg, self).exec())
         row.addWidget(about)
+        wizard_btn = QPushButton(tr("初期設定ウィザードを再実行"))
+        wizard_btn.clicked.connect(self._rerun_wizard)
+        row.addWidget(wizard_btn)
         row.addStretch(1)
         apply_btn = QPushButton(tr("適用"))
         apply_btn.clicked.connect(lambda: self._save(close=False))
@@ -1159,6 +1214,7 @@ class SettingsDialog(QDialog):
             tr("保存"): "設定を保存して画面を閉じます",
             tr("取消"): "保存せずに画面を閉じます",
             tr("このソフトウェアについて"): "バージョンとライセンス情報",
+            tr("初期設定ウィザードを再実行"): "初期設定ウィザードをもう一度実行します",
             tr("参照…"): "ファイルを選んでパスを入力します",
             tr("現在の位置を数値に反映"): "今のガジェット窓の位置と大きさを数値欄へ入れます",
             tr("座標を取得"): "地名から緯度・経度を取得します",
@@ -1189,13 +1245,44 @@ class SettingsDialog(QDialog):
             spin.setMaximumWidth(110)
         for spin in self.findChildren(QDoubleSpinBox):
             spin.setMaximumWidth(110)
+        # Basic-tab compaction: the packed one-row groups keep their
+        # widths despite the audit above (fixed geometry spins and
+        # short weather fields, a capped profile combo, and a
+        # natural-width language combo).
+        for attr in ("chat_geo_x", "chat_geo_y", "chat_geo_w",
+                     "chat_geo_h", "geo_x", "geo_y", "geo_w", "geo_h"):
+            spin = getattr(self, attr, None)
+            if spin is not None:
+                spin.setFixedWidth(92)
+        for attr, width in (("weather_lat", 110), ("weather_lon", 110),
+                            ("weather_place", 240)):
+            field = getattr(self, attr, None)
+            if field is not None:
+                field.setFixedWidth(width)
+        combo = getattr(self, "profile_combo", None)
+        if combo is not None:
+            combo.setMaximumWidth(240)
+        combo = getattr(self, "language_combo", None)
+        if combo is not None:
+            combo.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        # Design tab: the layout and image-fit combos keep their
+        # natural width, left-aligned, instead of stretching across
+        # their group (the layout combo is additionally capped so a
+        # long layout name cannot force the dialog wide).
+        for attr in ("layout_combo", "fit_combo"):
+            combo = getattr(self, attr, None)
+            if combo is not None:
+                combo.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        combo = getattr(self, "layout_combo", None)
+        if combo is not None:
+            combo.setMaximumWidth(320)
 
     # -- basic
     def _basic_tab(self):
         w = QWidget(); layout = QVBoxLayout(w)
 
         avatar = make_group(tr("アバター"))
-        avatar_grid = QGridLayout(avatar)
+        avatar_row = QHBoxLayout(avatar)
         self.avatar_name = QLineEdit(self.cfg["avatar_name"])
         self.avatar_name.setToolTip(tr("アバターの名前。ロゴと声のテスト、ひとことの{name}に使われます"))
         self.window_title = QLineEdit(self.cfg["window_title"])
@@ -1206,12 +1293,17 @@ class SettingsDialog(QDialog):
             self.language_combo.addItem(label, code)
         idx = self.language_combo.findData(self.cfg.get("language", "system"))
         self.language_combo.setCurrentIndex(max(0, idx))
-        avatar_grid.addWidget(QLabel(tr("アバター名")), 0, 0)
-        avatar_grid.addWidget(self.avatar_name, 0, 1)
-        avatar_grid.addWidget(QLabel(tr("表示タイトル")), 0, 2)
-        avatar_grid.addWidget(self.window_title, 0, 3)
-        avatar_grid.addWidget(QLabel(tr("言語")), 1, 0)
-        avatar_grid.addWidget(self.language_combo, 1, 1, 1, 3)
+        # Label+value pairs: small gap inside a pair, a larger gap
+        # before the next pair (the dialog-wide pass normalizes layout
+        # spacing to the small gap; addSpacing carries the larger one).
+        avatar_row.addWidget(QLabel(tr("アバター名")))
+        avatar_row.addWidget(self.avatar_name, 1)
+        avatar_row.addSpacing(18)
+        avatar_row.addWidget(QLabel(tr("表示タイトル")))
+        avatar_row.addWidget(self.window_title, 1)
+        avatar_row.addSpacing(18)
+        avatar_row.addWidget(QLabel(tr("言語")))
+        avatar_row.addWidget(self.language_combo)
         layout.addWidget(avatar)
 
         chat = make_group(tr("チャット窓"))
@@ -1224,26 +1316,21 @@ class SettingsDialog(QDialog):
         self.chat_geo_use = QCheckBox(tr("チャット窓の位置を覚える"))
         self.chat_geo_use.setChecked(
             self.cfg["chat"].get("remember_geometry", True))
-        chat_checks = QHBoxLayout()
-        chat_checks.addWidget(self.chat_auto)
-        chat_checks.addWidget(self.chat_close_exit)
-        chat_checks.addWidget(self.chat_geo_use)
-        chat_checks.addStretch(1)
-        chat_layout.addLayout(chat_checks)
-        self.chat_url = QLineEdit(self.cfg["chat"].get("url", "https://muse.ai/"))
-        self.chat_url.setToolTip(tr("起動時に開くチャットのURL。サイドチャットのURLを貼ると直接開けます"))
         self.browser_path = QLineEdit(self.cfg["chat"].get("browser_path", ""))
         self.browser_path.setToolTip(tr("空欄ならBrave／Chrome／Edgeを自動検出します"))
         self.browser_path.setPlaceholderText(
             tr("空欄＝Brave／Chrome／Edgeを自動検出"))
         browse = QPushButton(tr("参照…"))
         browse.clicked.connect(lambda: self._browse_into(self.browser_path))
-        chat_grid = QGridLayout()
-        chat_grid.addWidget(QLabel(tr("チャットURL")), 0, 0)
-        chat_grid.addWidget(self.chat_url, 0, 1)
-        chat_grid.addWidget(QLabel(tr("ブラウザ")), 0, 2)
-        chat_grid.addWidget(self.browser_path, 0, 3)
-        chat_grid.addWidget(browse, 0, 4)
+        chat_checks = QHBoxLayout()
+        chat_checks.addWidget(self.chat_auto)
+        chat_checks.addWidget(self.chat_close_exit)
+        chat_checks.addWidget(self.chat_geo_use)
+        chat_checks.addSpacing(18)
+        chat_checks.addWidget(QLabel(tr("ブラウザ")))
+        chat_checks.addWidget(self.browser_path, 1)
+        chat_checks.addWidget(browse)
+        chat_layout.addLayout(chat_checks)
         chat_geo = self.cfg["chat"].get("geometry") or {}
         main_geo = self.main.geometry()
         self.chat_geo_x, self.chat_geo_y = QSpinBox(), QSpinBox()
@@ -1255,14 +1342,17 @@ class SettingsDialog(QDialog):
                 (self.chat_geo_w, chat_geo.get("w", main_geo.width())),
                 (self.chat_geo_h, chat_geo.get("h", main_geo.height()))]:
             spin.setRange(-10000, 10000); spin.setValue(val)
-        chat_grid.addWidget(QLabel(tr("位置・大きさ(px)")), 1, 0)
         geo_row = QHBoxLayout()
-        for label, spin in [("X", self.chat_geo_x), ("Y", self.chat_geo_y),
-                            (tr("幅"), self.chat_geo_w),
-                            (tr("高さ"), self.chat_geo_h)]:
+        geo_row.addWidget(QLabel(tr("位置・大きさ(px)")))
+        for i, (label, spin) in enumerate([
+                ("X", self.chat_geo_x), ("Y", self.chat_geo_y),
+                (tr("幅"), self.chat_geo_w),
+                (tr("高さ"), self.chat_geo_h)]):
+            if i:
+                geo_row.addSpacing(18)
             geo_row.addWidget(QLabel(label)); geo_row.addWidget(spin)
-        chat_grid.addLayout(geo_row, 1, 1, 1, 4)
-        chat_layout.addLayout(chat_grid)
+        geo_row.addStretch(1)
+        chat_layout.addLayout(geo_row)
         layout.addWidget(chat)
 
         gadget = make_group(tr("ガジェット窓"))
@@ -1275,21 +1365,23 @@ class SettingsDialog(QDialog):
             spin.setRange(-10000, 10000); spin.setValue(val)
         gadget_row = QHBoxLayout()
         gadget_row.addWidget(QLabel(tr("位置・大きさ(px)")))
-        for label, spin in [("X", self.geo_x), ("Y", self.geo_y),
-                            (tr("幅"), self.geo_w), (tr("高さ"), self.geo_h)]:
+        for i, (label, spin) in enumerate([
+                ("X", self.geo_x), ("Y", self.geo_y),
+                (tr("幅"), self.geo_w), (tr("高さ"), self.geo_h)]):
+            if i:
+                gadget_row.addSpacing(18)
             gadget_row.addWidget(QLabel(label)); gadget_row.addWidget(spin)
+        gadget_row.addSpacing(18)
         reflect = QPushButton(tr("現在の位置を数値に反映"))
         reflect.clicked.connect(self._reflect_geometry)
         gadget_row.addWidget(reflect)
+        gadget_row.addStretch(1)
         gadget_layout.addLayout(gadget_row)
         gadget_checks = QHBoxLayout()
         self.close_tray = QCheckBox(tr("閉じるボタンでトレイに隠す"))
         self.close_tray.setChecked(self.cfg.get("close_to_tray", True))
-        wizard_btn = QPushButton(tr("初期設定ウィザードを再実行"))
-        wizard_btn.clicked.connect(self._rerun_wizard)
         gadget_checks.addWidget(self.close_tray)
         gadget_checks.addStretch(1)
-        gadget_checks.addWidget(wizard_btn)
         gadget_layout.addLayout(gadget_checks)
         layout.addWidget(gadget)
 
@@ -1298,26 +1390,69 @@ class SettingsDialog(QDialog):
         weather = self.cfg.get("weather", {})
         self.weather_enabled = QCheckBox(tr("天気・気温を表示（Open-Meteo）"))
         self.weather_enabled.setChecked(weather.get("enabled", True))
-        weather_layout.addWidget(self.weather_enabled)
         self.weather_place = QLineEdit(weather.get("place_name", ""))
         self.weather_place.setPlaceholderText(tr("例: 交野、大阪、Kyoto"))
         lat, lon = weather.get("latitude"), weather.get("longitude")
         self.weather_lat = QLineEdit("" if lat is None else str(lat))
         self.weather_lon = QLineEdit("" if lon is None else str(lon))
-        weather_grid = QGridLayout()
-        weather_grid.addWidget(QLabel(tr("天気の地名")), 0, 0)
-        weather_grid.addWidget(self.weather_place, 0, 1)
         geocode_btn = QPushButton(tr("座標を取得"))
         geocode_btn.clicked.connect(self._geocode_weather_place)
-        weather_grid.addWidget(geocode_btn, 0, 2)
-        weather_grid.addWidget(QLabel(tr("緯度")), 0, 3)
-        weather_grid.addWidget(self.weather_lat, 0, 4)
-        weather_grid.addWidget(QLabel(tr("経度")), 0, 5)
-        weather_grid.addWidget(self.weather_lon, 0, 6)
-        weather_layout.addLayout(weather_grid)
+        weather_row = QHBoxLayout()
+        weather_row.addWidget(self.weather_enabled)
+        weather_row.addSpacing(18)
+        weather_row.addWidget(QLabel(tr("天気の地名")))
+        weather_row.addWidget(self.weather_place)
+        weather_row.addWidget(geocode_btn)
+        weather_row.addSpacing(18)
+        weather_row.addWidget(QLabel(tr("緯度")))
+        weather_row.addWidget(self.weather_lat)
+        weather_row.addSpacing(18)
+        weather_row.addWidget(QLabel(tr("経度")))
+        weather_row.addWidget(self.weather_lon)
+        weather_row.addStretch(1)
+        weather_layout.addLayout(weather_row)
         self.weather_geo_status = QLabel("")
         weather_layout.addWidget(self.weather_geo_status)
         layout.addWidget(weather_group)
+
+        profile_group = make_group(tr("設定プロファイル"))
+        profile_group.setToolTip(tr(
+            "現在の設定を名前付きプロファイルとして保存し、切り替えできます。"
+            "プロファイルは設定のみで、ひとこと（lines.json）は含まれません。"
+            "ひとこと上限・投稿間隔・1回の件数は全プロファイル共通です。"))
+        profile_layout = QVBoxLayout(profile_group)
+        self.profile_state_label = QLabel("")
+        profile_row = QHBoxLayout()
+        profile_row.addWidget(self.profile_state_label)
+        self.profile_combo = QComboBox()
+        self._refresh_profile_combo()
+        profile_row.addWidget(self.profile_combo, 1)
+        switch_btn = QPushButton(tr("切替"))
+        switch_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        switch_btn.clicked.connect(self._switch_profile)
+        profile_row.addWidget(switch_btn)
+        delete_btn = QPushButton(tr("削除"))
+        delete_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        delete_btn.clicked.connect(self._delete_profile)
+        profile_row.addWidget(delete_btn)
+        profile_row.addSpacing(18)
+        save_as_btn = QPushButton(tr("名前を付けて保存"))
+        save_as_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        save_as_btn.clicked.connect(self._save_profile_as)
+        profile_row.addWidget(save_as_btn)
+        export_btn = QPushButton(tr("エクスポート"))
+        export_btn.setToolTip(tr("設定をファイルへエクスポートします"))
+        export_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        export_btn.clicked.connect(self._export_settings_file)
+        profile_row.addWidget(export_btn)
+        import_btn = QPushButton(tr("インポート"))
+        import_btn.setToolTip(tr("設定をファイルからインポートします"))
+        import_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        import_btn.clicked.connect(self._import_settings_file)
+        profile_row.addWidget(import_btn)
+        profile_row.addStretch(1)
+        profile_layout.addLayout(profile_row)
+        layout.addWidget(profile_group)
         layout.addStretch(1)
         return scroll_wrap(w)
 
@@ -1379,6 +1514,171 @@ class SettingsDialog(QDialog):
         if SetupWizard(self.cfg, self.main.hub, self, store=getattr(self.main, "store", None)).exec() == QDialog.Accepted:
             QMessageBox.information(self, tr("完了"), tr("初期設定を保存しました。"))
 
+    # -- settings profiles / backup (1.04)
+    def _refresh_profile_state(self):
+        if not hasattr(self, "profile_state_label"):
+            return
+        name = core.current_profile_name(self.cfg)
+        self.profile_state_label.setText(
+            tr("現在: {name}", name=name or tr("カスタム")))
+
+    def _refresh_profile_combo(self):
+        current = self.profile_combo.currentText() \
+            if hasattr(self, "profile_combo") else ""
+        self.profile_combo.clear()
+        self.profile_combo.addItems(core.list_profiles())
+        idx = self.profile_combo.findText(current)
+        if idx >= 0:
+            self.profile_combo.setCurrentIndex(idx)
+        self._refresh_profile_state()
+
+    def _save_profile_as(self):
+        name, ok = QInputDialog.getText(
+            self, tr("設定プロファイル"), tr("プロファイル名"))
+        if not ok or not name.strip():
+            return
+        clean_preview = core.sanitize_profile_name(name)
+        if clean_preview and clean_preview in core.list_profiles():
+            if QMessageBox.question(
+                    self, tr("設定プロファイル"),
+                    tr("プロファイル「{name}」は既にあります。"
+                       "上書きしますか？", name=clean_preview)
+                    ) != QMessageBox.Yes:
+                return
+        # Save the settings as currently shown in the dialog first,
+        # so the profile matches what the user sees.
+        self._save(close=False)
+        try:
+            clean = core.save_profile(self.cfg, name)
+        except ValueError:
+            QMessageBox.warning(
+                self, tr("設定プロファイル"),
+                tr("その名前は使えません。別の名前を指定してください。"))
+            return
+        core.mark_active_profile(self.cfg, clean)
+        core.save_json(CONFIG_PATH, self.cfg)
+        self._refresh_profile_combo()
+        self.profile_combo.setCurrentText(clean)
+        QMessageBox.information(
+            self, tr("設定プロファイル"),
+            tr("プロファイル「{name}」を保存しました。", name=clean))
+
+    def _apply_loaded_config(self, loaded, source_label,
+                             profile_name=None):
+        if core.current_profile_name(self.cfg) is None:
+            # Custom state: the current settings exist in no profile,
+            # so switching away loses them for good.  Say so plainly.
+            question = tr(
+                "現在の設定はカスタムです"
+                "（どのプロファイルにも保存されていません）。\n"
+                "「{name}」に切り替えると、現在の設定は失われます。"
+                "切り替えますか？\n"
+                "置き換えた設定は保存され、この設定画面は閉じます。"
+                "完全な反映にはアプリの再起動が必要です。",
+                name=source_label)
+        else:
+            question = tr(
+                "現在の設定を「{name}」で置き換えますか？\n"
+                "置き換えた設定は保存され、この設定画面は閉じます。"
+                "完全な反映にはアプリの再起動が必要です。",
+                name=source_label)
+        if QMessageBox.question(
+                self, tr("設定プロファイル"),
+                question) != QMessageBox.Yes:
+            return
+        loaded = core.apply_profile_overlay(self.cfg, loaded)
+        self.cfg.clear()
+        self.cfg.update(loaded)
+        core.mark_active_profile(self.cfg, profile_name)
+        core.save_json(CONFIG_PATH, self.cfg)
+        if getattr(self, "main", None) is not None and \
+                hasattr(self.main, "refresh_from_settings"):
+            self.main.refresh_from_settings()
+        QMessageBox.information(
+            self, tr("設定プロファイル"),
+            tr("設定を切り替えました。再起動すると完全に反映されます。"))
+        self.accept()
+
+    def _switch_profile(self):
+        name = self.profile_combo.currentText()
+        if not name:
+            QMessageBox.information(
+                self, tr("設定プロファイル"),
+                tr("保存済みプロファイルがありません。"))
+            return
+        try:
+            loaded = core.load_profile(name)
+        except (ValueError, FileNotFoundError) as exc:
+            QMessageBox.warning(
+                self, tr("設定プロファイル"),
+                tr("プロファイルを読み込めませんでした: {error}", error=exc))
+            return
+        self._apply_loaded_config(loaded, name, profile_name=name)
+
+    def _delete_profile(self):
+        name = self.profile_combo.currentText()
+        if not name:
+            return
+        if QMessageBox.question(
+                self, tr("設定プロファイル"),
+                tr("プロファイル「{name}」を削除しますか？\n"
+                   "現在の設定そのものは削除されません。",
+                   name=name)) != QMessageBox.Yes:
+            return
+        try:
+            core.delete_profile(name)
+        except ValueError:
+            QMessageBox.warning(
+                self, tr("設定プロファイル"),
+                tr("その名前は使えません。別の名前を指定してください。"))
+            return
+        if self.cfg.get("active_profile") == name:
+            core.mark_active_profile(self.cfg, None)
+            core.save_json(CONFIG_PATH, self.cfg)
+        self._refresh_profile_combo()
+
+    def _export_settings_file(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, tr("設定をエクスポート"), "yomuse-settings.json",
+            tr("JSONファイル (*.json)"))
+        if not path:
+            return
+        self._save(close=False)
+        core.export_config(self.cfg, path)
+        QMessageBox.information(
+            self, tr("設定プロファイル"),
+            tr("設定をエクスポートしました。"))
+
+    def _import_settings_file(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr("設定をインポート"), "",
+            tr("JSONファイル (*.json)"))
+        if not path:
+            return
+        try:
+            loaded = core.import_config(path)
+        except ValueError as exc:
+            QMessageBox.warning(
+                self, tr("設定プロファイル"),
+                tr("設定ファイルとして読み込めませんでした: {error}",
+                   error=exc))
+            return
+        name, ok = QInputDialog.getText(
+            self, tr("設定プロファイル"),
+            tr("インポートした設定をプロファイルとして保存します。名前"))
+        saved_name = None
+        if ok and name.strip():
+            try:
+                saved_name = core.save_profile(loaded, name)
+                self._refresh_profile_combo()
+            except ValueError:
+                QMessageBox.warning(
+                    self, tr("設定プロファイル"),
+                    tr("その名前は使えません。別の名前を指定してください。"))
+                return
+        self._apply_loaded_config(loaded, Path(path).name,
+                                  profile_name=saved_name)
+
     def _reflect_geometry(self):
         geo = self.main.geometry()
         self.geo_x.setValue(geo.x()); self.geo_y.setValue(geo.y())
@@ -1403,7 +1703,7 @@ class SettingsDialog(QDialog):
         self.fit_combo.setCurrentIndex(
             1 if self.cfg.get("image_fit") == "letterbox" else 0)
         display_row.addWidget(QLabel(tr("画像の表示方法")))
-        display_row.addWidget(self.fit_combo, 1)
+        display_row.addWidget(self.fit_combo)
         display_row.addWidget(QLabel(tr("動き")))
         self.motion_radios = {}
         motion_group = QButtonGroup(self)
@@ -1491,7 +1791,8 @@ class SettingsDialog(QDialog):
         idx = self.layout_combo.findData(
             normalize_layout_key(self.cfg.get("layout_template")))
         self.layout_combo.setCurrentIndex(max(0, idx))
-        layout_row.addWidget(self.layout_combo, 1)
+        layout_row.addWidget(self.layout_combo)
+        layout_row.addStretch(1)
         layout.addWidget(layout_group)
         layout.addWidget(self._avatar_display_group())
 
@@ -1516,10 +1817,14 @@ class SettingsDialog(QDialog):
         size_values = appearance.get("sizes", {})
         for i, (key, label) in enumerate([
                 ("logo", tr("ロゴ")), ("clock", tr("時計")),
-                ("message", tr("ひとこと")), ("emotion_buttons", tr("感情ボタン"))]):
+                ("weather", tr("天気")), ("message", tr("ひとこと")),
+                ("emotion_buttons", tr("感情ボタン"))]):
             combo = QComboBox()
-            for value, size_label in [("small", tr("小")), ("medium", tr("中")),
-                                      ("large", tr("大"))]:
+            for value, size_label in [("xsmall", tr("最小")),
+                                      ("small", tr("小")),
+                                      ("medium", tr("中")),
+                                      ("large", tr("大")),
+                                      ("xlarge", tr("最大"))]:
                 combo.addItem(tr(size_label), value)
             idx = combo.findData(size_values.get(key, "medium"))
             combo.setCurrentIndex(max(0, idx))
@@ -1609,6 +1914,41 @@ class SettingsDialog(QDialog):
                     "register": controls["register"].isChecked(),
                     "close_on_exit": controls["close_on_exit"].isChecked()}
                 for engine, controls in self.engine_registry.items()}
+
+    def _sync_engine_registry_from_app(self, app, deleted=False):
+        """Keep the voice-tab engine registry in step with apps tab.
+
+        Deleting (or editing away) the last simultaneous-launch
+        entry for an engine clears its register flag in both the
+        widgets and cfg, so the entry cannot resurrect on save.
+        Editing an entry copies its path / close_on_exit into the
+        registry.  Non-engine entries are ignored.
+        """
+        engine = core.engine_for_health_port((app or {}).get("health_port"))
+        if engine is None:
+            return
+        if deleted:
+            remaining = next(
+                (other for other in self.cfg.get("apps", [])
+                 if core.engine_for_health_port(
+                     other.get("health_port")) == engine), None)
+            if remaining is not None:
+                self._sync_engine_registry_from_app(remaining)
+                return
+        registry = self.cfg.setdefault("voice", {}).setdefault(
+            "engines", {})
+        core.sync_engine_registry_entry(registry, app, deleted=deleted)
+        controls = getattr(self, "engine_registry", {}).get(engine)
+        if controls is None:
+            return
+        entry = registry.get(engine, {})
+        if deleted:
+            controls["register"].setChecked(False)
+        else:
+            controls["path"].setText(entry.get("path", ""))
+            controls["close_on_exit"].setChecked(
+                bool(entry.get("close_on_exit")))
+            controls["register"].setChecked(True)
 
     def _voice_side_group(self, side, title):
         cfg = self.cfg.get("voice", {}).get(side, {})
@@ -1797,7 +2137,8 @@ class SettingsDialog(QDialog):
         play_test_voice(
             self, self._voice_side_cfg(side),
             self.cfg.get("avatar_name", ""),
-            lambda text, s=side: self._set_voice_status(s, text))
+            lambda text, s=side: self._set_voice_status(s, text),
+            side=side)
 
     def _fetch_speakers(self, side):
         engine = self.voice_controls[side]["engine"].currentData()
@@ -1902,15 +2243,22 @@ class SettingsDialog(QDialog):
     def _edit_app(self):
         row = self.apps_list.currentRow()
         if 0 <= row < len(self.cfg.get("apps", [])):
-            data = self._app_dialog(self.cfg["apps"][row])
+            old = self.cfg["apps"][row]
+            data = self._app_dialog(old)
             if data:
                 self.cfg["apps"][row] = data
+                if core.engine_for_health_port(old.get("health_port")) != \
+                        core.engine_for_health_port(data.get("health_port")):
+                    self._sync_engine_registry_from_app(old, deleted=True)
+                self._sync_engine_registry_from_app(data)
                 self._refresh_apps()
 
     def _delete_app(self):
         row = self.apps_list.currentRow()
         if 0 <= row < len(self.cfg.get("apps", [])):
+            old = self.cfg["apps"][row]
             del self.cfg["apps"][row]
+            self._sync_engine_registry_from_app(old, deleted=True)
             self._refresh_apps()
 
     # -- emotions / images / per-chat base
@@ -1935,21 +2283,33 @@ class SettingsDialog(QDialog):
         scroll.setWidget(self.image_rows_host)
         layout.addWidget(scroll, 1)
         self._refresh_images()
+        pack_row = QHBoxLayout()
         pack = QPushButton(tr("アバターパックをまとめて取り込む"))
+        pack.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         pack.clicked.connect(self._import_pack)
-        layout.addWidget(pack)
+        pack_row.addWidget(pack)
+        pack_row.addStretch(1)
+        layout.addLayout(pack_row)
         layout.addWidget(QLabel(
             tr("チャット別ベース感情: 感情ボタンの右クリックからも登録できます。")))
         self.chat_table = QTableWidget(0, 3)
         self.chat_table.setHorizontalHeaderLabels([tr("チャット"), tr("ラベル"), tr("ベース感情")])
+        chat_header = self.chat_table.horizontalHeader()
+        chat_header.setSectionResizeMode(0, QHeaderView.Stretch)
+        chat_header.setSectionResizeMode(1, QHeaderView.Stretch)
+        chat_header.setSectionResizeMode(2, QHeaderView.Fixed)
+        self.chat_table.setColumnWidth(2, 150)
         layout.addWidget(self.chat_table)
         self._refresh_chats()
         row2 = QHBoxLayout()
         reg = QPushButton(tr("現在のチャットを登録"))
+        reg.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         reg.clicked.connect(self._register_chat)
         delbtn = QPushButton(tr("選択を削除"))
+        delbtn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         delbtn.clicked.connect(self._delete_chat)
         row2.addWidget(reg); row2.addWidget(delbtn)
+        row2.addStretch(1)
         layout.addLayout(row2)
         return w
 
@@ -1974,7 +2334,10 @@ class SettingsDialog(QDialog):
                     sub = item.layout().takeAt(0)
                     if sub.widget():
                         sub.widget().deleteLater()
-        for emotion in self._emotions() + core.STATE_IMAGE_STATES:
+        emotions = self._emotions()
+        ordered = (["neutral"] + core.STATE_IMAGE_STATES
+                   + [e for e in emotions if e != "neutral"])
+        for emotion in ordered:
             row = QHBoxLayout()
             paths = core.emotion_image_paths(self.cfg, emotion)
             if emotion not in ("neutral", "thinking"):
@@ -2080,15 +2443,53 @@ class SettingsDialog(QDialog):
             "ただし自動連携は100%を保証しません（タブが開いていない等）。"
             "届かない時は、JSONダウンロード用プロンプトや直接編集がフォールバックになります。\n"
             "転送されるのはトリガー付きメッセージだけで、送信先はこのPC内のみです。")))
-        self.frequency = QComboBox()
-        for key, preset in core.FREQUENCY_PRESETS.items():
-            self.frequency.addItem(tr(preset["label"]), key)
-        idx = list(core.FREQUENCY_PRESETS).index(
-            self.cfg.get("lines_frequency", "weekly20"))
-        self.frequency.setCurrentIndex(idx)
-        layout.addWidget(self.frequency)
-        interval_row = QHBoxLayout()
-        interval_row.addWidget(QLabel(tr("ひとこと表示間隔（秒）")))
+        schedule = core.lines_schedule(self.cfg)
+        # Label+value pairs: small gap inside a pair, a larger gap
+        # before the next pair (the dialog-wide pass normalizes layout
+        # spacing to the small gap; addSpacing carries the larger one).
+        post_group = make_group(tr("投稿設定"))
+        post_layout = QVBoxLayout(post_group)
+        post_row = QHBoxLayout()
+        post_row.addWidget(QLabel(tr("間隔")))
+        self.lines_interval_value = QSpinBox()
+        self.lines_interval_value.setRange(1, 999)
+        self.lines_interval_value.setValue(schedule["value"])
+        post_row.addWidget(self.lines_interval_value)
+        self.lines_interval_unit = QComboBox()
+        self.lines_interval_unit.addItem(tr("時間"), "hours")
+        self.lines_interval_unit.addItem(tr("日"), "days")
+        self.lines_interval_unit.setCurrentIndex(
+            max(0, self.lines_interval_unit.findData(schedule["unit"])))
+        post_row.addWidget(self.lines_interval_unit)
+        post_row.addWidget(QLabel(tr("ごとに")))
+        post_row.addSpacing(18)
+        post_row.addWidget(QLabel(tr("1回の件数")))
+        self.lines_count = QSpinBox()
+        self.lines_count.setRange(1, 10)
+        self.lines_count.setValue(schedule["count"])
+        post_row.addWidget(self.lines_count)
+        post_row.addStretch(1)
+        post_layout.addLayout(post_row)
+        layout.addWidget(post_group)
+        lines_group = make_group(tr("ひとこと設定"))
+        lines_layout = QVBoxLayout(lines_group)
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(QLabel(tr("モード")))
+        self.lines_mode = QComboBox()
+        self.lines_mode.addItem(tr("プライベート"), "private")
+        self.lines_mode.addItem(tr("パブリック"), "public")
+        self.lines_mode.addItem(tr("ミックス"), "mix")
+        self.lines_mode.setCurrentIndex(
+            max(0, self.lines_mode.findData(core.lines_mode(self.cfg))))
+        mode_row.addWidget(self.lines_mode)
+        mode_row.addSpacing(18)
+        mode_row.addWidget(QLabel(tr("ひとこと上限（ロック除く）")))
+        self.lines_max = QSpinBox()
+        self.lines_max.setRange(1, 100000)
+        self.lines_max.setValue(core.lines_cap(self.cfg))
+        mode_row.addWidget(self.lines_max)
+        mode_row.addSpacing(18)
+        mode_row.addWidget(QLabel(tr("つぶやき間隔")))
         self.line_interval = QSpinBox()
         self.line_interval.setRange(15, 300)
         try:
@@ -2096,22 +2497,51 @@ class SettingsDialog(QDialog):
         except (TypeError, ValueError):
             interval_sec = 30
         self.line_interval.setValue(max(15, min(300, interval_sec)))
-        interval_row.addWidget(self.line_interval)
-        interval_row.addStretch(1)
-        layout.addLayout(interval_row)
+        mode_row.addWidget(self.line_interval)
+        mode_row.addWidget(QLabel(tr("秒")))
+        mode_row.addSpacing(18)
         edit_btn = QPushButton(tr("ひとこと編集"))
+        edit_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         edit_btn.clicked.connect(self._open_lines_editor)
-        layout.addWidget(edit_btn)
-        self.mismatch_label = QLabel("")
-        layout.addWidget(self.mismatch_label)
-        self._update_mismatch()
-        for label, kind in [(tr("定義文を表示（コピーして投稿）"), "definition"),
-                            (tr("変更プロンプトを表示"), "change"),
+        mode_row.addWidget(edit_btn)
+        mode_row.addStretch(1)
+        lines_layout.addLayout(mode_row)
+        layout.addWidget(lines_group)
+        link_group = make_group(tr("Muse連携"))
+        link_layout = QVBoxLayout(link_group)
+        first_label = QLabel(tr("初回・新規サブチャット"))
+        active_label = QLabel(tr("動作中サブチャット"))
+        # Align both rows' buttons: give the two row labels one width.
+        label_width = max(first_label.sizeHint().width(),
+                          active_label.sizeHint().width())
+        first_label.setMinimumWidth(label_width)
+        active_label.setMinimumWidth(label_width)
+        first_row = QHBoxLayout()
+        first_row.addWidget(first_label)
+        definition_btn = QPushButton(tr("定義文を表示（コピーして投稿）"))
+        definition_btn.setSizePolicy(
+            QSizePolicy.Fixed, QSizePolicy.Fixed)
+        definition_btn.clicked.connect(
+            lambda _=False: self._show_prompt("definition"))
+        first_row.addWidget(definition_btn)
+        first_row.addStretch(1)
+        link_layout.addLayout(first_row)
+        prompt_row = QHBoxLayout()
+        prompt_row.addWidget(active_label)
+        for label, kind in [(tr("変更プロンプトを表示"), "change"),
                             (tr("停止プロンプトを表示"), "stop"),
                             (tr("JSONダウンロード用プロンプトを表示"), "download")]:
             btn = QPushButton(label)
+            btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             btn.clicked.connect(lambda _=False, k=kind: self._show_prompt(k))
-            layout.addWidget(btn)
+            prompt_row.addWidget(btn)
+        prompt_row.addStretch(1)
+        link_layout.addLayout(prompt_row)
+        self.mismatch_label = QLabel("")
+        link_layout.addWidget(self.mismatch_label)
+        self._update_mismatch()
+        layout.addWidget(link_group)
+        layout.addStretch(1)
         last = self.main.hub.last_lines_at
         layout.addWidget(QLabel(tr(
             "最終受信: {time}",
@@ -2131,8 +2561,16 @@ class SettingsDialog(QDialog):
         else:
             self.mismatch_label.setText("")
 
+    def _sync_lines_settings(self):
+        self.cfg["lines_interval_value"] = self.lines_interval_value.value()
+        self.cfg["lines_interval_unit"] = \
+            self.lines_interval_unit.currentData()
+        self.cfg["lines_count"] = self.lines_count.value()
+        self.cfg["lines_mode"] = self.lines_mode.currentData()
+        self.cfg["lines_max"] = self.lines_max.value()
+
     def _show_prompt(self, kind):
-        self.cfg["lines_frequency"] = self.frequency.currentData()
+        self._sync_lines_settings()
         prompt_cfg = dict(self.cfg)
         prompt_cfg["language"] = i18n.current_language()
         texts = {"definition": core.definition_prompt(prompt_cfg),
@@ -2174,7 +2612,6 @@ class SettingsDialog(QDialog):
         self.cfg["language"] = self.language_combo.currentData()
         self.cfg["layout_template"] = self.layout_combo.currentData()
         self.cfg["chat"]["auto_open"] = self.chat_auto.isChecked()
-        self.cfg["chat"]["url"] = self.chat_url.text().strip()
         self.cfg["chat"]["browser_path"] = self.browser_path.text().strip()
         self.cfg["chat"]["remember_geometry"] = self.chat_geo_use.isChecked()
         self.cfg["chat"]["geometry"] = (
@@ -2245,9 +2682,10 @@ class SettingsDialog(QDialog):
         self.cfg["voice"] = voice
         self.cfg["emotion_detection"] = self.detection.isChecked()
         self.cfg["extra_enabled"] = self.extra.isChecked()
-        self.cfg["lines_frequency"] = self.frequency.currentData()
+        self._sync_lines_settings()
         self.cfg["line_interval_sec"] = self.line_interval.value()
         core.save_json(CONFIG_PATH, self.cfg)
+        self._refresh_profile_state()
         i18n.set_language(self.cfg.get("language", "system"),
                           QLocale.system().name())
         apply_app_theme(self.cfg)
@@ -2347,7 +2785,8 @@ class SetupWizard(QDialog):
         self.cfg = cfg
         self.hub = hub
         self.store = store or core.LinesStore(
-            extra_enabled=cfg.get("extra_enabled", False))
+            extra_enabled=cfg.get("extra_enabled", False),
+            max_lines=core.lines_cap(cfg))
         self.setWindowTitle(tr("初期設定ウィザード"))
         self.resize(720, 620)
         self._state = {
@@ -2450,7 +2889,11 @@ class SetupWizard(QDialog):
             for i in range(self.w_lines_list.count()):
                 item = self.w_lines_list.item(i)
                 if item.checkState() == Qt.Checked:
-                    checked.append(item.text())
+                    data = item.data(Qt.UserRole)
+                    entry = dict(data) if isinstance(data, dict) \
+                        else {"text": item.text()}
+                    entry["text"] = item.text()  # list edits win
+                    checked.append(entry)
             if checked:
                 self._state["lines_checked"] = checked
 
@@ -2568,7 +3011,8 @@ class SetupWizard(QDialog):
         checked = self._state.get("lines_checked", [])
         if checked:
             self.store.import_lines(
-                [{"text": text} for text in checked], "merge")
+                [entry if isinstance(entry, dict)
+                 else {"text": entry} for entry in checked], "merge")
             self.store.save()
         core.ensure_image_folders(self.cfg.get("extra_enabled", False))
         core.save_json(CONFIG_PATH, self.cfg)
@@ -3050,28 +3494,40 @@ class SetupWizard(QDialog):
         self.w_lines_status = QLabel(tr("未登録のままでも進めます。"))
         layout.addWidget(self.w_lines_status)
         self.w_lines_list = QListWidget()
-        for text in self._state["lines_checked"]:
-            item = QListWidgetItem(text)
-            item.setFlags(item.flags() | Qt.ItemIsUserCheckable
-                          | Qt.ItemIsEditable)
-            item.setCheckState(Qt.Checked)
-            self.w_lines_list.addItem(item)
+        for entry in self._state["lines_checked"]:
+            self.w_lines_list.addItem(self._line_item(entry))
         layout.addWidget(self.w_lines_list, 1)
         return w
 
+    @staticmethod
+    def _line_item(entry):
+        """Wizard preview item; the full parsed line (with emotion /
+        category / conditions) rides in Qt.UserRole, text stays
+        editable in the list."""
+        if isinstance(entry, dict):
+            data = dict(entry)
+            text = str(entry.get("text", ""))
+        else:
+            data = {"text": str(entry)}
+            text = str(entry)
+        item = QListWidgetItem(text)
+        item.setData(Qt.UserRole, data)
+        item.setFlags(item.flags() | Qt.ItemIsUserCheckable
+                      | Qt.ItemIsEditable)
+        item.setCheckState(Qt.Checked)
+        return item
+
     def _parse_lines_preview(self):
-        texts = core.parse_initial_lines(self.w_lines_paste.toPlainText())
+        entries = core.parse_initial_lines(self.w_lines_paste.toPlainText())
         self.w_lines_list.clear()
-        for text in texts:
-            item = QListWidgetItem(text)
-            item.setFlags(item.flags() | Qt.ItemIsUserCheckable
-                          | Qt.ItemIsEditable)
-            item.setCheckState(Qt.Checked)
-            self.w_lines_list.addItem(item)
-        self._state["lines_checked"] = texts
+        for entry in entries:
+            self.w_lines_list.addItem(self._line_item(entry))
+        self._state["lines_checked"] = [
+            self.w_lines_list.item(i).data(Qt.UserRole)
+            for i in range(self.w_lines_list.count())]
         self.w_lines_status.setText(
             tr("{count}件を読み取りました。不要なものはチェックを外してください。",
-               count=len(texts)) if texts else
+               count=len(entries)) if entries else
             tr("読み取れるひとことがありませんでした。未登録のまま進めます。"))
 
     def _page_finish(self):
@@ -3214,7 +3670,7 @@ class AvatarWindow(QMainWindow):
         return self._appearance().get("show", {}).get(key, True)
 
     def _size_scale(self, key):
-        return {"small": 0.8, "medium": 1.0, "large": 1.25}.get(
+        return core.SIZE_SCALES.get(
             self._appearance().get("sizes", {}).get(key, "medium"), 1.0)
 
     # -- UI construction (matches the original avatar page design)
@@ -3308,8 +3764,9 @@ class AvatarWindow(QMainWindow):
         self.date_label.setVisible(self._show_item("date"))
         layout.addWidget(self.date_label)
         self.weather_label = QLabel("")
+        weather_size = round(16 * self._size_scale("weather"))
         self.weather_label.setStyleSheet(
-            f"font-size:16px; color:{palette['text']}; "
+            f"font-size:{weather_size}px; color:{palette['text']}; "
             "letter-spacing:1px; background:transparent;")
         self.weather_label.setVisible(self._show_item("weather"))
         layout.addWidget(self.weather_label)
@@ -3345,7 +3802,8 @@ class AvatarWindow(QMainWindow):
             " background:transparent;")
         self.line_label = QLabel("")
         self.line_label.setWordWrap(True)
-        self.line_label.setMinimumHeight(84)
+        self.line_label.setMinimumHeight(
+            round(84 * self._size_scale("message")))
         message_size = round(21 * self._size_scale("message"))
         self.line_label.setStyleSheet(
             f"font-size:{message_size}px; line-height:1.5; "
@@ -3899,7 +4357,8 @@ class AvatarWindow(QMainWindow):
         line = self.store.pick(core.line_context(
             weather=getattr(self, "weather_data", None),
             state=self.state,
-            state_since=getattr(self, "_state_since", None)))
+            state_since=getattr(self, "_state_since", None),
+            mode=core.lines_mode(self.cfg)))
         if not line:
             self._current_line_id = None
             self._refresh_line_delete_btn()
@@ -3946,6 +4405,7 @@ class AvatarWindow(QMainWindow):
         if geo:
             self.setGeometry(geo["x"], geo["y"], geo["w"], geo["h"])
         self.line_timer.setInterval(self._line_interval_ms())
+        self.store.max_lines = core.lines_cap(self.cfg)
         self._build_ui()  # reflect layout / emotion buttons / title
         self._face_path = None
         self._face_emotion = None
@@ -4098,7 +4558,9 @@ class AvatarWindow(QMainWindow):
         if not force and not chat.get("auto_open", True):
             return
         browser = os.path.expandvars(chat.get("browser_path", ""))
-        url = url or chat.get("url", "https://muse.ai/")
+        # The chat window always opens Muse's top page; a legacy
+        # chat.url value in old configs is ignored.
+        url = url or "https://muse.ai/"
         if not (browser and Path(browser).exists()):
             # Auto-detect a Chromium browser so the chat opens as an
             # independent app window (--app), not a tab in the
@@ -4382,7 +4844,8 @@ def main(argv=None):
     print(f"[yomuse-home] config: {CONFIG_PATH} "
           f"(exists={CONFIG_PATH.exists()}, "
           f"first_run_done={cfg.get('first_run_done')})")
-    store = core.LinesStore(extra_enabled=cfg.get("extra_enabled", False))
+    store = core.LinesStore(extra_enabled=cfg.get("extra_enabled", False),
+                            max_lines=core.lines_cap(cfg))
     hub = state_server.StateHub()
     bridge = HubBridge()
     hub.listeners.append(bridge.snapshot.emit)

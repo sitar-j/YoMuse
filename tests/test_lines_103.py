@@ -71,7 +71,7 @@ class ContractTests(unittest.TestCase):
     def test_normalized_shape(self):
         l = line("雨だね", category="weather", conditions=["rain"])
         self.assertEqual(list(l), ["id", "text", "emotion", "category",
-                                   "conditions", "scene", "locked",
+                                   "conditions", "scene", "scope", "locked",
                                    "enabled"])
 
 
@@ -177,6 +177,7 @@ class NormalizationTests(unittest.TestCase):
         self.assertEqual(l, {"id": "keep-me", "text": "やっほー",
                              "emotion": "joy", "category": "state",
                              "conditions": ["long_idle"], "scene": "any",
+                             "scope": "public",
                              "locked": True, "enabled": False})
 
     def test_normalization_is_idempotent(self):
@@ -271,7 +272,8 @@ class ContextTests(unittest.TestCase):
                                 state="idle")
         self.assertEqual(ctx, {"scene": "evening", "season": "winter",
                                "weather": {"rain", "cold"},
-                               "states": {"idle"}, "state": "idle"})
+                               "states": {"idle"}, "state": "idle",
+                               "mode": None})
 
     def test_no_weather_data_means_no_weather_conditions(self):
         self.assertEqual(core.line_context(now=epoch(2026, 7, 15))["weather"],
@@ -597,11 +599,15 @@ class StoreTests(unittest.TestCase):
                              ("time", ["morning", "weekend"], "any"))
 
     def test_v1_prompts_are_unchanged(self):
+        # Superseded in 1.04: prompts now carry category/conditions
+        # (see tests/test_lines_104.py); the v1 *receiver* format is
+        # unchanged, which the other tests in this file cover.
         cfg = dict(core.DEFAULT_CONFIG, avatar_name="lucy", language="ja")
         for prompt in (core.definition_prompt(cfg),
                        core.download_prompt(cfg)):
-            self.assertIn('"scene": "any"', prompt)
-            self.assertNotIn("conditions", prompt)
+            self.assertIn('"category"', prompt)
+            self.assertIn('"conditions"', prompt)
+            self.assertNotIn('"scene"', prompt)
 
 
 class ManualRowDefectTests(unittest.TestCase):

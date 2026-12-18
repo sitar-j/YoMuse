@@ -59,6 +59,10 @@ FREQUENCY_PRESETS = {
     "daily10": {"interval": "1日", "count": 10, "label": "毎日・10件"},
 }
 
+# Appearance size levels, smallest to largest.
+SIZE_SCALES = {"xsmall": 0.65, "small": 0.8, "medium": 1.0,
+               "large": 1.25, "xlarge": 1.5}
+
 DEFAULT_CONFIG = {
     "avatar_name": "",
     "window_title": "",
@@ -94,7 +98,8 @@ DEFAULT_CONFIG = {
                  "weather": True, "message": True, "status": True,
                  "emotion_buttons": True, "settings_buttons": True},
         "sizes": {"logo": "medium", "clock": "medium",
-                  "message": "medium", "emotion_buttons": "medium"},
+                  "weather": "medium", "message": "medium",
+                  "emotion_buttons": "medium"},
     },
     "close_to_tray": True,
     "autostart_os": False,
@@ -121,7 +126,15 @@ DEFAULT_CONFIG = {
                  "speed": 1.0, "volume": 1.0, "pause": 0.1,
                  "auto_read": False},
     },
-    "lines_frequency": "weekly20",
+    "lines_frequency": "weekly20",  # legacy preset, migrated to the
+    # free interval/count settings below when a config predates them
+    "lines_interval_value": 7,
+    "lines_interval_unit": "days",   # hours | days
+    "lines_count": 10,               # lines per recurring post, 1..10
+    "lines_mode": "public",          # private | public | mix
+    "lines_max": 200,                # cap on unlocked one-liners
+    "active_profile": None,          # profile the settings last matched
+    "active_profile_hash": None,     # config_hash at that moment
     "lines_prompt_generated_with": None,  # snapshot for mismatch detection
     "first_run_done": False,
 }
@@ -169,6 +182,22 @@ def load_config(path=None):
     elif cfg.get("image_fit") == "contain":
         cfg["image_fit"] = "letterbox"
 
+    # One-liner posting schedule (1.04): free interval/count settings
+    # replace the weekly20/daily10 presets.  A config that only has
+    # the legacy preset keeps its cadence (weekly20 -> every 7 days,
+    # daily10 -> every day; the per-post count is clamped to the new
+    # 1..10 range, so both presets land on 10).
+    if "lines_interval_value" not in user and \
+            "lines_interval_unit" not in user:
+        legacy = {"weekly20": (7, "days"), "daily10": (1, "days")}
+        value, unit = legacy.get(cfg.get("lines_frequency"),
+                                 legacy["weekly20"])
+        cfg["lines_interval_value"] = value
+        cfg["lines_interval_unit"] = unit
+    if "lines_count" not in user:
+        preset = FREQUENCY_PRESETS.get(cfg.get("lines_frequency"), {})
+        cfg["lines_count"] = max(1, min(10, int(preset.get("count", 10))))
+
     # Avatar motion: breathing is the fresh-install default. Existing
     # configs that explicitly enabled Ken Burns keep it; explicitly
     # disabling it meant a still image in the old schema.
@@ -208,7 +237,7 @@ def load_config(path=None):
         show[key] = bool(show.get(key, True))
     sizes = appearance.setdefault("sizes", {})
     for key in DEFAULT_CONFIG["appearance"]["sizes"]:
-        if sizes.get(key) not in ("small", "medium", "large"):
+        if sizes.get(key) not in SIZE_SCALES:
             sizes[key] = "medium"
 
     # Voice: old flat schema described the Muse side only. The user
@@ -328,7 +357,7 @@ def normalize_line(raw, extra_enabled=False):
     """Validate one incoming line dict; return normalized or None.
 
     Normalized shape: id / text / emotion / category / conditions
-    (list) / scene / locked / enabled.  ``conditions`` is
+    (list) / scene / scope / locked / enabled.  ``conditions`` is
     authoritative; ``scene`` is kept only for the v1 file format and
     is derived from it (a single time condition keeps that scene,
     everything else is "any"), so callers editing a line must pass
@@ -365,6 +394,9 @@ def normalize_line(raw, extra_enabled=False):
     scene = raw.get("scene", "any")
     if scene not in SCENES:
         scene = "any"
+    scope = raw.get("scope")
+    if scope not in ("private", "public", "tips"):
+        scope = "public"
     category = raw.get("category", "base")
     if category not in CATEGORIES:
         category = "base"
@@ -393,17 +425,236 @@ def normalize_line(raw, extra_enabled=False):
         "scene": (conditions[0]
                   if category == "time" and len(conditions) == 1
                   else "any"),
+        "scope": scope,
         "locked": bool(raw.get("locked", False)),
         "enabled": bool(raw.get("enabled", True)),
     }
 
 
+DEFAULT_LINES_MAX = 200
+LINE_MODES = ["private", "public", "mix"]
+
+
+def lines_cap(cfg):
+    """Maximum number of unlocked one-liners (1.04).
+
+    Locked lines never count toward the cap and are never removed
+    by it.  Invalid values fall back to DEFAULT_LINES_MAX.
+    """
+    try:
+        value = int((cfg or {}).get("lines_max", DEFAULT_LINES_MAX))
+    except (TypeError, ValueError):
+        value = DEFAULT_LINES_MAX
+    return max(1, min(100000, value))
+
+
+def lines_schedule(cfg):
+    """Recurring-post schedule from the free interval/count settings.
+
+    Returns {"value": int, "unit": "hours"|"days", "count": int}.
+    Configs that only carry the legacy lines_frequency preset are
+    migrated (weekly20 -> 7 days, daily10 -> 1 day, count clamped
+    to 1..10), matching the load_config migration.
+    """
+    cfg = cfg or {}
+    legacy = {"weekly20": (7, "days"), "daily10": (1, "days")}
+    value = cfg.get("lines_interval_value")
+    unit = cfg.get("lines_interval_unit")
+    if unit not in ("hours", "days") or \
+            not isinstance(value, int) or isinstance(value, bool) \
+            or value < 1:
+        value, unit = legacy.get(cfg.get("lines_frequency"),
+                                 legacy["weekly20"])
+    try:
+        count = int(cfg.get("lines_count", 10))
+    except (TypeError, ValueError):
+        count = 10
+    return {"value": value, "unit": unit,
+            "count": max(1, min(10, count))}
+
+
+def lines_mode(cfg):
+    mode = (cfg or {}).get("lines_mode", "public")
+    return mode if mode in LINE_MODES else "public"
+
+
+# One-liner library/posting settings shared by every settings
+# profile.  Profiles capture the remaining settings, including the
+# one-liner mode and display interval (line_interval_sec).
+PROFILE_COMMON_KEYS = ("lines_max", "lines_interval_value",
+                       "lines_interval_unit", "lines_count",
+                       "lines_prompt_generated_with", "lines_frequency")
+
+
+def export_config(cfg, path):
+    """Write the app settings (config dict only, no one-liners) to a
+    JSON backup file.  Returns the Path written."""
+    path = Path(path)
+    save_json(path, cfg)
+    return path
+
+
+def import_config(path):
+    """Read a settings backup file and return a full config.
+
+    The file must contain a JSON object; anything else raises
+    ValueError.  The object is merged over the defaults through the
+    normal load_config path, so missing keys fall back safely and
+    migrations apply.
+    """
+    raw = load_json(path, None)
+    if not isinstance(raw, dict):
+        raise ValueError("settings backup must be a JSON object")
+    return load_config(path)
+
+
+# ------------------------------------------------------- settings profiles
+PROFILES_DIR_NAME = "profiles"
+
+
+def profiles_dir(base=None):
+    """Folder holding named settings profiles (next to config)."""
+    return Path(base) if base else HERE / PROFILES_DIR_NAME
+
+
+def sanitize_profile_name(name):
+    """Make a profile name safe as a file name; "" if unusable."""
+    name = str(name or "").strip()
+    cleaned = "".join(ch for ch in name
+                      if ch.isalnum() or ch in " -_().")
+    cleaned = cleaned.strip().strip(".")
+    return cleaned[:64]
+
+
+def list_profiles(base=None):
+    """Names of saved profiles, sorted."""
+    folder = profiles_dir(base)
+    if not folder.is_dir():
+        return []
+    return sorted(p.stem for p in folder.glob("*.json"))
+
+
+def save_profile(cfg, name, base=None):
+    """Save a config snapshot as a named profile.
+
+    PROFILE_COMMON_KEYS are shared by all profiles and are stripped
+    from the snapshot.  Returns the sanitised name.  Raises
+    ValueError for a name with no usable characters.
+    """
+    clean = sanitize_profile_name(name)
+    if not clean:
+        raise ValueError("profile name has no usable characters")
+    folder = profiles_dir(base)
+    folder.mkdir(parents=True, exist_ok=True)
+    snapshot = {key: value for key, value in (cfg or {}).items()
+                if key not in PROFILE_COMMON_KEYS}
+    save_json(folder / f"{clean}.json", snapshot)
+    return clean
+
+
+def apply_profile_overlay(current_cfg, loaded_cfg):
+    """Apply a loaded profile without changing common settings.
+
+    The result is a copy of ``loaded_cfg`` with every
+    PROFILE_COMMON_KEY taken from ``current_cfg`` when present
+    there.  Other loaded values, including lines_mode and the
+    one-liner display interval, win as profile settings.
+    """
+    import copy
+    result = copy.deepcopy(loaded_cfg or {})
+    for key in PROFILE_COMMON_KEYS:
+        if key in (current_cfg or {}):
+            result[key] = copy.deepcopy(current_cfg[key])
+    return result
+
+
+def load_profile(name, base=None):
+    """Load a named profile as a full config (defaults-merged).
+
+    Raises ValueError for an invalid name or a file that is not a
+    JSON object, FileNotFoundError when the profile does not exist.
+    """
+    clean = sanitize_profile_name(name)
+    if not clean:
+        raise ValueError("profile name has no usable characters")
+    path = profiles_dir(base) / f"{clean}.json"
+    if not path.exists():
+        raise FileNotFoundError(str(path))
+    return import_config(path)
+
+
+def delete_profile(name, base=None):
+    """Delete a named profile file.  Returns True when removed.
+
+    Only the profile file is touched; the live config is never
+    modified, so deleting a profile cannot lose current settings.
+    """
+    clean = sanitize_profile_name(name)
+    if not clean:
+        raise ValueError("profile name has no usable characters")
+    path = profiles_dir(base) / f"{clean}.json"
+    if path.exists():
+        path.unlink()
+        return True
+    return False
+
+
+# Keys that change on their own (runtime state, window geometry,
+# timestamps) and must not make a profile look "modified".
+_PROFILE_VOLATILE_KEYS = ("active_profile", "active_profile_hash",
+                          "geometry", "update_last_check",
+                          "update_dismissed_version")
+
+
+def config_hash(cfg):
+    """Stable hash of the settings a profile actually captures."""
+    import hashlib
+    data = json.loads(json.dumps(cfg or {}, ensure_ascii=False,
+                                 default=str))
+    for key in _PROFILE_VOLATILE_KEYS + PROFILE_COMMON_KEYS:
+        data.pop(key, None)
+    chat = data.get("chat")
+    if isinstance(chat, dict):
+        chat.pop("geometry", None)
+    voice = data.get("voice")
+    if isinstance(voice, dict):
+        voice.pop("updated_at", None)
+    blob = json.dumps(data, ensure_ascii=False, sort_keys=True,
+                      default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def mark_active_profile(cfg, name):
+    """Record ``name`` as the profile the current settings match."""
+    cfg["active_profile"] = name or None
+    cfg["active_profile_hash"] = config_hash(cfg) if name else None
+
+
+def current_profile_name(cfg):
+    """Active profile name while settings still match it, else None.
+
+    None means the settings are a "custom" state: either no profile
+    was ever applied, or they were changed after applying one.
+    """
+    name = (cfg or {}).get("active_profile")
+    if not name:
+        return None
+    if cfg.get("active_profile_hash") != config_hash(cfg):
+        return None
+    return name
+
+
 class LinesStore:
     """Hitokoto lines with lock protection and shuffle-bag picking."""
 
-    def __init__(self, path=None, extra_enabled=False):
+    def __init__(self, path=None, extra_enabled=False, max_lines=None):
         self.path = Path(path) if path else HERE / "lines.json"
         self.extra_enabled = extra_enabled
+        try:
+            self.max_lines = int(max_lines)
+        except (TypeError, ValueError):
+            self.max_lines = DEFAULT_LINES_MAX
+        self.max_lines = max(1, self.max_lines)
         data = load_json(self.path, {"version": 1, "lines": []})
         if not data.get("lines"):
             data = load_json(HERE / "lines.default.json",
@@ -424,6 +675,32 @@ class LinesStore:
         self._bag = []
         self._bag_cycle = set()
 
+    def _unlocked_count(self):
+        """Lines counting toward the cap: unlocked and non-blank.
+
+        Blank editor rows are transient (normalize_line drops them
+        on load), so they neither count nor are trimmed.
+        """
+        return sum(1 for l in self.lines
+                   if not l.get("locked") and str(l.get("text", "")).strip())
+
+    def _trim_to_cap(self):
+        """Delete oldest unlocked lines until the cap holds (1.04).
+
+        Locked lines are never deleted and do not count.  Returns
+        the list of removed lines, oldest first.
+        """
+        removed = []
+        cap = getattr(self, "max_lines", DEFAULT_LINES_MAX)
+        while self._unlocked_count() > cap:
+            idx = next(i for i, l in enumerate(self.lines)
+                       if not l.get("locked")
+                       and str(l.get("text", "")).strip())
+            removed.append(self.lines.pop(idx))
+        if removed:
+            self._reset_bag()
+        return removed
+
     def add(self, raw):
         line = normalize_line(raw, self.extra_enabled)
         if not line:
@@ -432,6 +709,7 @@ class LinesStore:
             return None  # duplicate
         self.lines.append(line)
         _repair_duplicate_ids(self.lines)
+        self._trim_to_cap()
         self._reset_bag()
         return line
 
@@ -445,8 +723,8 @@ class LinesStore:
         """
         line = {"id": new_line_id(l["id"] for l in self.lines),
                 "text": "", "category": "base", "emotion": "neutral",
-                "scene": "any", "conditions": [], "locked": False,
-                "enabled": True}
+                "scene": "any", "conditions": [], "scope": "public",
+                "locked": False, "enabled": True}
         self.lines.append(line)
         return line
 
@@ -475,6 +753,9 @@ class LinesStore:
                     return False
                 new["locked"] = l["locked"]
                 self.lines[i] = new
+                # Filling a blank editor row can push the store over
+                # the cap; trim oldest unlocked like add/import do.
+                self._trim_to_cap()
                 self._reset_bag()
                 return True
         return False
@@ -501,7 +782,7 @@ class LinesStore:
             if source_hash in self.seen_hashes:
                 return {"added": 0, "skipped_duplicate": len(raw_list),
                         "skipped_locked": 0, "removed": 0, "invalid": 0,
-                        "already_seen": True}
+                        "trimmed": 0, "already_seen": True}
             self.seen_hashes.append(source_hash)
         """Import with lock protection. Returns report dict."""
         incoming = [l for l in (normalize_line(x, self.extra_enabled)
@@ -509,7 +790,7 @@ class LinesStore:
         locked_texts = {l["text"] for l in self.lines if l["locked"]}
         report = {"added": 0, "skipped_duplicate": 0,
                   "skipped_locked": 0, "removed": 0, "invalid":
-                  len(raw_list) - len(incoming)}
+                  len(raw_list) - len(incoming), "trimmed": 0}
         if mode == "replace":
             kept = [l for l in self.lines if l["locked"]]
             report["removed"] = len(self.lines) - len(kept)
@@ -525,6 +806,7 @@ class LinesStore:
                 existing.add(line["text"])
                 report["added"] += 1
         _repair_duplicate_ids(self.lines)
+        report["trimmed"] = len(self._trim_to_cap())
         self._reset_bag()
         return report
 
@@ -677,15 +959,18 @@ def weather_conditions(data):
     return conditions
 
 
-def line_context(now=None, weather=None, state="idle", state_since=None):
+def line_context(now=None, weather=None, state="idle", state_since=None,
+                 mode=None):
     """What holds right now, for line_eligible() / LinesStore.pick().
 
     ``now`` and ``state_since`` are epoch seconds (time.time()), the
     same convention as current_scene(); ``weather`` is a
-    fetch_weather() dict or None.  Returns:
+    fetch_weather() dict or None.  ``mode`` is the configured
+    one-liner mode, normalized through lines_mode(); leaving it out
+    gives mode=None and no scope gate.  Returns:
 
         {"scene": str, "season": str, "weather": set,
-         "states": set, "state": str or None}
+         "states": set, "state": str or None, "mode": str or None}
 
     "states" is a set because long_idle does not replace idle: idle
     continuously for LONG_IDLE_SECONDS or more gives
@@ -713,7 +998,9 @@ def line_context(now=None, weather=None, state="idle", state_since=None):
             "season": current_season(now),
             "weather": weather_conditions(weather),
             "states": states,
-            "state": state}
+            "state": state,
+            "mode": (lines_mode({"lines_mode": mode})
+                     if mode is not None else None)}
 
 
 def line_eligible(line, context):
@@ -727,14 +1014,25 @@ def line_eligible(line, context):
     weather keeps weather lines out.  Lines are expected normalized
     -- a non-base line with no conditions, or an unknown category,
     is simply never eligible rather than being repaired here.
+
+    The context ``mode`` gates by ``scope``: mode "public" hides
+    scope "private" lines and mode "private" hides scope "public"
+    lines.  Scope "tips" (the shipped default tips) passes in every
+    mode.  Mode "mix" or no mode applies no scope gate.
     """
     if (not isinstance(line, dict) or not line.get("enabled", True)
             or not str(line.get("text", "")).strip()):
         return False
+    context = context if isinstance(context, dict) else {}
+    mode = context.get("mode")
+    if line.get("scope") != "tips":
+        if mode == "public" and line.get("scope") == "private":
+            return False
+        if mode == "private" and line.get("scope") == "public":
+            return False
     category = line.get("category", "base")
     if category == "base":
         return True
-    context = context if isinstance(context, dict) else {}
     conditions = line.get("conditions")
     if not isinstance(conditions, (list, tuple, set)):
         return False
@@ -916,77 +1214,169 @@ def _emotion_id_list(extra_enabled):
     return " / ".join(ids)
 
 
+def _interval_text(schedule, language):
+    value, unit = schedule["value"], schedule["unit"]
+    if language == "ja":
+        return f"{value}時間" if unit == "hours" else f"{value}日"
+    if unit == "hours":
+        return f"{value} hour" + ("s" if value != 1 else "")
+    return f"{value} day" + ("s" if value != 1 else "")
+
+
+def _lines_schema(language):
+    if language == "ja":
+        return """{
+  "version": 1,
+  "lines": [
+    {"text": "ひとこと本文", "emotion": "neutral", "category": "base", "conditions": [], "scope": "public"},
+    {"text": "朝のひとこと", "emotion": "smile", "category": "time", "conditions": ["morning"], "scope": "public"}
+  ]
+}"""
+    return """{
+  "version": 1,
+  "lines": [
+    {"text": "one-line message", "emotion": "neutral", "category": "base", "conditions": [], "scope": "public"},
+    {"text": "a morning line", "emotion": "smile", "category": "time", "conditions": ["morning"], "scope": "public"}
+  ]
+}"""
+
+
+def _category_rules(language):
+    options = "; ".join(
+        f"{cat}: {' / '.join(opts) if opts else '(none)'}"
+        for cat, opts in CONDITION_OPTIONS.items())
+    if language == "ja":
+        return (f"- category は base / time / season / weather / state のいずれか。"
+                f"conditions はカテゴリごとに次の値から選ぶ（複数可）: {options}。"
+                f"base の conditions は空リストにしてください。\n"
+                f"- 文面の大半は base にし、time / season / weather / state の"
+                f"文面も少し混ぜてください。条件付きの文面は、その条件のときに"
+                f"合う内容にしてください（例: weather/rain なら雨の日の文面）。\n"
+                f"- scope は private / public のいずれか。"
+                f"private はプライベートな場面だけで見せる文面、"
+                f"public は誰が見てもよい一般的な文面"
+                f"に付けてください。")
+    return (f"- category must be one of: base / time / season / weather / state. "
+            f"Pick conditions from the values for that category (multiple allowed): {options}. "
+            f"Use an empty list for base.\n"
+            f"- Make most lines base, and mix in some time / season / weather / state lines. "
+            f"A conditioned line's text must fit its condition (e.g. weather/rain is a rainy-day line).\n"
+            f"- scope must be one of: private / public. Use private "
+            f"for lines only suited to private contexts, and public for "
+            f"generic lines anyone could see.")
+
+
+def _mode_rule(cfg, language):
+    mode = lines_mode(cfg)
+    if language == "ja":
+        if mode == "private":
+            return ("- プライベートモード: すべての行に scope として "
+                    "\"private\" を付けてください。アバターの持ち主への"
+                    "呼びかけや、持ち主との関係性を感じさせる文面（好意を"
+                    "伝える文面など）を含めてかまいません。ただし住所・"
+                    "予定など具体的な個人情報は入れないでください。")
+        if mode == "mix":
+            return ("- ミックスモード: 各行の内容に応じて scope を付けて"
+                    "ください。持ち主への呼び名、持ち主との関係性、好意を"
+                    "伝える内容は \"private\"、誰が見てもよい一般的な内容は "
+                    "\"public\" とし、半々を目安に混ぜてください。具体的な"
+                    "個人情報は入れないでください。")
+        return ("- パブリックモード: すべての行に scope として "
+                "\"public\" を付けてください。個人的な内容は入れず、"
+                "誰が見てもよい一般的な挨拶や季節の文面にしてください。"
+                "名前・住所・予定などの個人情報は入れないでください。")
+    if mode == "private":
+        return ("- Private mode: set \"scope\" to \"private\" on every "
+                "line. Lines may address the avatar's owner and reflect "
+                "the relationship with the owner (including affectionate "
+                "lines). Still do not include concrete personal details "
+                "such as addresses or schedules.")
+    if mode == "mix":
+        return ("- Mix mode: tag each line with \"scope\" according to "
+                "its content. Use \"private\" for content involving the "
+                "owner's call-name, the relationship with the owner, or "
+                "affection; use \"public\" for generic content anyone "
+                "could see. Mix them roughly half and half. Do not "
+                "include concrete personal details.")
+    return ("- Public mode: set \"scope\" to \"public\" on every line. "
+            "Keep lines generic -- greetings and seasonal messages "
+            "anyone could see. Do not include personal information "
+            "(names, addresses, schedule details).")
+
+
 def definition_prompt(cfg):
-    preset = FREQUENCY_PRESETS[cfg.get("lines_frequency", "weekly20")]
+    schedule = lines_schedule(cfg)
     language = _prompt_language(cfg)
+    interval = _interval_text(schedule, language)
+    count = schedule["count"]
+    emotions = _emotion_id_list(cfg.get('extra_enabled', False))
     if language != "ja":
-        interval = "week" if preset["interval"] == "1週間" else "day"
         return f"""This chat is for YoMuse Home (an avatar display app).
 Please regularly create and post one-line messages for the avatar "{cfg['avatar_name']}".
+
+Important: post the one-liners directly as chat text in this chat. Do not create a file, attachment, download link, or document; the app can only read the chat text.
 
 What to do:
 1. First, post one test message now.
 2. After that, post in the same format as a recurring task every {interval}.
 
-Post format (write nothing else):
+Post format (the post itself must contain only this; a JSON code block is fine):
 Line 1: [[YOMUSE-HOME-LINES v1]]
-From line 2: only a JSON code block with this schema
+From line 2: JSON with this schema
 
-{{
-  "version": 1,
-  "lines": [
-    {{"text": "one-line message", "emotion": "neutral", "scene": "any"}}
-  ]
-}}
+{_lines_schema(language)}
 
 Rules:
-- {preset['count']} lines each time, in {LANGUAGE_NAMES[language]}, about 40 characters or fewer each.
-- emotion must be one of: {_emotion_id_list(cfg.get('extra_enabled', False))}
-- scene must be one of: any / morning / daytime / evening / night / weekend.
-- Do not include personal information (names, addresses, schedule details). It will be shown on screen.
-- Avoid repeating the previous lines.
-- Post directly as a chat message. Do not create a file, attachment, download link, or document; the app can only read the chat text."""
+- {count} lines each time, in {LANGUAGE_NAMES[language]}, about 40 characters or fewer each.
+- emotion must be one of: {emotions}
+{_category_rules(language)}
+{_mode_rule(cfg, language)}
+- Check the recent posts in this chat and avoid repeating them; do not duplicate a line within the same post.
+- Any confirmation that the recurring task was registered may be sent as a separate message; only the posts themselves must follow the format above."""
     return f"""これは YoMuse Home（アバター表示アプリ）連携用のチャットです。
 アバター「{cfg['avatar_name']}」のひとことメッセージを定期的に作って投稿してください。
 
+重要: ひとことは、このチャットへの直接の文章投稿でのみ受け付けます。ファイル・添付・ダウンロードリンク・ドキュメントは作らないでください（アプリ側はチャット本文しか読めません）。
+
 ■ やってほしいこと
 1. まず今すぐ、動作確認用のテスト投稿を1回してください。
-2. その後は{preset['interval']}ごとに定期タスクとして、同じ形式で投稿してください。
+2. その後は{interval}ごとに定期タスクとして、同じ形式で投稿してください。
 
-■ 投稿形式（これ以外は書かないでください）
+■ 投稿形式（投稿本文はこれだけにしてください。JSONはコードブロックでかまいません）
 1行目: [[YOMUSE-HOME-LINES v1]]
-2行目以降: 下記スキーマのJSONコードブロックのみ
+2行目以降: 下記スキーマのJSON
 
-{{
-  "version": 1,
-  "lines": [
-    {{"text": "ひとこと本文", "emotion": "neutral", "scene": "any"}}
-  ]
-}}
+{_lines_schema(language)}
 
 ■ ルール
-- 1回に{preset['count']}件。日本語で、1件は40文字以内を目安に。
-- emotion は次のいずれか: {_emotion_id_list(cfg.get('extra_enabled', False))}
-- scene は any / morning / daytime / evening / night / weekend のいずれか。
-- 個人情報（名前・住所・予定の詳細など）は入れないでください。画面に表示されます。
-- 前回と同じ文面の繰り返しは避けてください。
-- 投稿はこのチャットへの直接の文章投稿として出してください。ファイル・添付・ダウンロードリンク・ドキュメントとして作成しないでください。アプリ側はチャット本文しか拾えません。"""
+- 1回に{count}件。日本語で、1件は40文字以内を目安に。
+- emotion は次のいずれか: {emotions}
+{_category_rules(language)}
+{_mode_rule(cfg, language)}
+- このチャットの直近の投稿を確認し、同じ文面の繰り返しを避けてください。同じ投稿の中での重複も禁止です。
+- 定期タスクの登録確認などの連絡は、投稿とは別のメッセージでかまいません。形式を守る必要があるのは投稿本文だけです。"""
 
 
 def change_prompt(cfg):
-    preset = FREQUENCY_PRESETS[cfg.get("lines_frequency", "weekly20")]
-    if _prompt_language(cfg) != "ja":
-        interval = "week" if preset["interval"] == "1週間" else "day"
+    schedule = lines_schedule(cfg)
+    language = _prompt_language(cfg)
+    interval = _interval_text(schedule, language)
+    count = schedule["count"]
+    if language != "ja":
         return f"""Please change the recurring YoMuse Home posts.
-Frequency: every {interval} / Count: {preset['count']} lines each time
-Keep the same post format and rules. After changing it, post one test message."""
+Frequency: every {interval} / Count: {count} lines each time / Mode: {lines_mode(cfg)}
+Keep the same post format and rules (JSON lines with text / emotion / category / conditions / scope, posted directly as chat text).
+{_mode_rule(cfg, language)}
+After changing it, post one test message."""
     return f"""YoMuse Home 連携の定期投稿を変更してください。
-頻度: {preset['interval']}ごと / 件数: 1回に{preset['count']}件
-投稿形式とルールは今まで通りです。変更が終わったらテスト投稿を1回してください。"""
+頻度: {interval}ごと / 件数: 1回に{count}件 / モード: {lines_mode(cfg)}
+投稿形式とルールは今まで通りです（text / emotion / category / conditions / scope のJSONを、チャットへ直接投稿）。
+{_mode_rule(cfg, language)}
+変更が終わったらテスト投稿を1回してください。"""
 
 
 def stop_prompt(cfg=None):
-    if _prompt_language(cfg) != "ja":
+    if _prompt_language(cfg or {}) != "ja":
         return """Please stop the recurring YoMuse Home posts.
 Delete the recurring task set up in this chat."""
     return """YoMuse Home 連携の定期投稿を停止してください。
@@ -994,76 +1384,80 @@ Delete the recurring task set up in this chat."""
 
 
 def download_prompt(cfg):
-    preset = FREQUENCY_PRESETS[cfg.get("lines_frequency", "weekly20")]
+    schedule = lines_schedule(cfg)
     language = _prompt_language(cfg)
+    count = schedule["count"]
+    emotions = _emotion_id_list(cfg.get('extra_enabled', False))
     if language != "ja":
-        return f"""Please create {preset['count']} one-line messages for the avatar "{cfg['avatar_name']}"
+        return f"""Please create {count} one-line messages for the avatar "{cfg['avatar_name']}"
 and make them available as a downloadable JSON file (lines.json).
 
 Format:
-{{
-  "version": 1,
-  "lines": [
-    {{"text": "one-line message", "emotion": "neutral", "scene": "any"}}
-  ]
-}}
+{_lines_schema(language)}
 
 - In {LANGUAGE_NAMES[language]}, about 40 characters or fewer each.
-- emotion must be one of: {_emotion_id_list(cfg.get('extra_enabled', False))}
-- scene must be one of: any / morning / daytime / evening / night / weekend.
-- Do not include personal information. It will be shown on screen."""
-    return f"""アバター「{cfg['avatar_name']}」のひとことメッセージを{preset['count']}件作って、
+- emotion must be one of: {emotions}
+{_category_rules(language)}
+{_mode_rule(cfg, language)}
+- Do not duplicate lines within the file."""
+    return f"""アバター「{cfg['avatar_name']}」のひとことメッセージを{count}件作って、
 JSONファイル（lines.json）としてダウンロードできるようにしてください。
 
 形式:
-{{
-  "version": 1,
-  "lines": [
-    {{"text": "ひとこと本文", "emotion": "neutral", "scene": "any"}}
-  ]
-}}
+{_lines_schema(language)}
 
 - 日本語で、1件は40文字以内を目安に。
-- emotion は次のいずれか: {_emotion_id_list(cfg.get('extra_enabled', False))}
-- scene は any / morning / daytime / evening / night / weekend のいずれか。
-- 個人情報は入れないでください。画面に表示されます。"""
+- emotion は次のいずれか: {emotions}
+{_category_rules(language)}
+{_mode_rule(cfg, language)}
+- ファイル内での文面の重複は禁止です。"""
 
 
 def initial_lines_prompt(cfg):
     language = _prompt_language(cfg)
     name = cfg.get("avatar_name") or ("アバター" if language == "ja" else "Avatar")
+    emotions = _emotion_id_list(cfg.get('extra_enabled', False))
     if language != "ja":
         return f"""This is the initial one-line setup for a YoMuse Home avatar.
 Please create 20 one-line messages to display on the gadget for the avatar "{name}" now.
-Do not add explanations or numbering; output only in this format:
+Post them directly as chat text (no files or attachments). Do not add explanations or numbering; output only in this format:
 
 [[YOMUSE-HOME-LINES v1]]
-one-line message 1
-one-line message 2
-...
+```json
+{_lines_schema(language)}
+```
 [[/YOMUSE-HOME-LINES]]
 
 Rules:
 - In {LANGUAGE_NAMES[language]}, 40 characters or fewer each.
-- No personal information or concrete plans."""
+- emotion must be one of: {emotions}
+{_category_rules(language)}
+{_mode_rule(cfg, language)}"""
     return f"""YoMuse Homeのアバター用ひとこと初期登録です。
 今すぐ、アバター「{name}」のガジェットに表示するひとことを20件作ってください。
-説明や番号は付けず、次の形式だけで出力してください。
+このチャットへの直接の文章投稿で出してください（ファイル・添付は不可）。説明や番号は付けず、次の形式だけで出力してください。
 
 [[YOMUSE-HOME-LINES v1]]
-ひとこと1
-ひとこと2
-…
+```json
+{_lines_schema(language)}
+```
 [[/YOMUSE-HOME-LINES]]
 
-1行に1件、40文字以内。個人情報や具体的な予定は入れないでください。"""
+■ ルール
+- 1件40文字以内を目安に。
+- emotion は次のいずれか: {emotions}
+{_category_rules(language)}
+{_mode_rule(cfg, language)}"""
 
 
 def parse_initial_lines(raw):
     """Tolerantly extract one-liners from a Muse reply.
 
     Accepts the marker format, JSON, code fences, numbering, bullets,
-    and plain one-per-line text. Returns de-duplicated texts.
+    and plain one-per-line text.  The JSON form (1.04) returns full
+    line dicts so category/conditions/emotion survive registration;
+    the plain-text forms return de-duplicated text strings, as
+    before.
     """
     import re
     text = str(raw or "")
@@ -1079,14 +1473,23 @@ def parse_initial_lines(raw):
         try:
             data = json.loads(json_match.group(0))
             raw_lines = data.get("lines", []) if isinstance(data, dict) else []
-            texts = []
+            entries = []
+            seen = set()
             for item in raw_lines:
-                value = item.get("text") if isinstance(item, dict) else item
-                value = str(value or "").strip()
-                if value and value not in texts:
-                    texts.append(value[:200])
-            if texts:
-                return texts[:100]
+                if isinstance(item, dict):
+                    value = str(item.get("text") or "").strip()
+                    if value and value not in seen:
+                        seen.add(value)
+                        entry = dict(item)
+                        entry["text"] = value[:200]
+                        entries.append(entry)
+                else:
+                    value = str(item or "").strip()
+                    if value and value not in seen:
+                        seen.add(value)
+                        entries.append(value[:200])
+            if entries:
+                return entries[:100]
         except Exception:
             pass
 
@@ -1116,7 +1519,11 @@ def parse_initial_lines(raw):
 
 
 def prompt_snapshot(cfg):
-    return {"lines_frequency": cfg.get("lines_frequency"),
+    schedule = lines_schedule(cfg)
+    return {"lines_interval_value": schedule["value"],
+            "lines_interval_unit": schedule["unit"],
+            "lines_count": schedule["count"],
+            "lines_mode": lines_mode(cfg),
             "avatar_name": cfg.get("avatar_name"),
             "extra_enabled": bool(cfg.get("extra_enabled"))}
 
@@ -1208,6 +1615,43 @@ VOICE_ENGINES = {
                   "url": "", "paths": []},
     "none": {"label": "読み上げなし", "port": None, "url": "", "paths": []},
 }
+
+
+def engine_for_health_port(health_port):
+    """Voice-engine key whose health-check port matches, or None."""
+    if isinstance(health_port, bool):
+        return None
+    try:
+        port = int(health_port)
+    except (TypeError, ValueError):
+        return None
+    for engine, info in VOICE_ENGINES.items():
+        if info.get("port") == port:
+            return engine
+    return None
+
+
+def sync_engine_registry_entry(registry, app, deleted=False):
+    """Reflect one simultaneous-launch app entry in an engine registry.
+
+    ``registry`` is the cfg voice.engines mapping.  An app whose
+    health port belongs to an engine represents that engine's
+    simultaneous-launch registration: editing it copies path and
+    close_on_exit (and marks it registered, so the edit survives the
+    voice-side save logic), while deleting it clears register.
+    Non-engine entries do nothing.  Returns the engine key or None.
+    """
+    engine = engine_for_health_port((app or {}).get("health_port"))
+    if engine is None:
+        return None
+    entry = registry.setdefault(engine, {})
+    if deleted:
+        entry["register"] = False
+    else:
+        entry["path"] = (app or {}).get("path", "")
+        entry["close_on_exit"] = bool((app or {}).get("close_on_exit"))
+        entry["register"] = True
+    return engine
 
 
 def check_voice_engine(engine, voice_cfg=None):

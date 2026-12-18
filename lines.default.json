@@ -1,35 +1,61 @@
 {
-  "version": 1,
   "lines": [
     {
+      "emotion": "neutral",
+      "locked": true,
+      "scene": "any",
       "text": "感情設定で【考え中】に画像を登録すると、投稿後の画像が変わるよ",
-      "emotion": "neutral",
-      "scene": "any",
-      "locked": true
+      "scope": "tips"
     },
     {
+      "emotion": "neutral",
+      "locked": true,
+      "scene": "any",
       "text": "感情ボタンを右クリックすると、チャットごとの基本の顔を決められるよ",
-      "emotion": "neutral",
-      "scene": "any",
-      "locked": true
+      "scope": "tips"
     },
     {
-      "text": "ひとことは設定から編集できるよ。残したい言葉はロックしてね",
       "emotion": "neutral",
+      "locked": true,
       "scene": "any",
-      "locked": true
+      "text": "ひとことは設定から編集できるよ。上限を超えると古いものから消えるから、残したい言葉はロックしてね",
+      "scope": "tips"
     },
     {
+      "emotion": "neutral",
+      "locked": true,
+      "scene": "any",
       "text": "Extra感情は設定で有効化できるよ。使う感情だけチェックしてね",
-      "emotion": "neutral",
-      "scene": "any",
-      "locked": true
+      "scope": "tips"
     },
     {
-      "text": "アバター画像は image フォルダに感情ごとに置いてもいいよ",
       "emotion": "neutral",
+      "locked": true,
       "scene": "any",
-      "locked": true
+      "text": "アバター画像は image フォルダに感情ごとに置いてもいいよ",
+      "scope": "tips"
+    },
+    {
+      "emotion": "neutral",
+      "locked": true,
+      "scene": "any",
+      "text": "ひとことは時間・季節・天気・状態で出し分けできるよ。編集画面で条件を選んでね",
+      "scope": "tips"
+    },
+    {
+      "emotion": "neutral",
+      "locked": true,
+      "scene": "any",
+      "text": "設定はプロファイルで複数持てるよ。場面に合わせて切り替えてね",
+      "scope": "tips"
+    },
+    {
+      "emotion": "neutral",
+      "locked": true,
+      "scene": "any",
+      "text": "感情画像にはアニメーションGIF・WebPも使えるよ。動く表情も試してみてね",
+      "scope": "tips"
     }
-  ]
+  ],
+  "version": 1
 }
