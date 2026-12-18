@@ -51,7 +51,7 @@ HERE = (Path(sys.executable).resolve().parent
 CONFIG_PATH = HERE / "config.json"
 APP_NAME = "YoMuse"
 GADGET_NAME = "YoMuse Home"
-APP_VERSION = "1.04"
+APP_VERSION = "1.10"
 
 # Four layouts only: monitor orientation does not matter, the window
 # shape does. 2 columns (face right/left) or 2 rows (face top/bottom).
@@ -72,6 +72,10 @@ def emotion_label(emotion):
 
 
 def image_slot_label(slot):
+    if slot == "speaking":
+        # The speaking state-image slot is presented as 会話中 (the
+        # status line's 喋ってる is a different label for the state).
+        return tr("会話中")
     if slot in core.STATE_IMAGE_STATES:
         return i18n.state_label(slot)
     return emotion_label(slot)
@@ -2276,6 +2280,9 @@ class SettingsDialog(QDialog):
             "各行の「編集」から追加できます（未登録なら通常で代用）。")))
         layout.addWidget(QLabel(tr(
             "思考中画像は任意です。登録すると、思考中だけその画像を表示します。")))
+        layout.addWidget(QLabel(tr(
+            "会話中画像は任意です。登録すると、読み上げ中だけその画像を表示します。"
+            "「流す」を選ぶとアニメーション画像をそのまま再生します。")))
         self.image_rows_host = QWidget()
         self.image_rows = QVBoxLayout(self.image_rows_host)
         scroll = QScrollArea()
@@ -2340,7 +2347,8 @@ class SettingsDialog(QDialog):
         for emotion in ordered:
             row = QHBoxLayout()
             paths = core.emotion_image_paths(self.cfg, emotion)
-            if emotion not in ("neutral", "thinking"):
+            if emotion != "neutral" and \
+                    emotion not in core.STATE_IMAGE_STATES:
                 enable = QCheckBox()
                 enable.setChecked(
                     self.cfg.get("emotion_enabled", {}).get(emotion, emotion in core.EMOTIONS))
@@ -2366,6 +2374,19 @@ class SettingsDialog(QDialog):
             else:
                 count = QLabel(tr("未登録（通常で代用）"))
             row.addWidget(count)
+            if emotion == "speaking":
+                form = QComboBox()
+                form.addItem(tr("現在の形"), "normal")
+                form.addItem(tr("流す"), "flow")
+                form.setCurrentIndex(
+                    1 if core.state_image_flow(self.cfg, "speaking") else 0)
+                form.setToolTip(tr(
+                    "流す: アニメーション画像（GIF/WebP）をそのまま再生し、"
+                    "拡大縮小や揺れを重ねません。"))
+                form.currentIndexChanged.connect(
+                    lambda _idx=0, f=form:
+                    self._set_state_image_flow(f.currentData() == "flow"))
+                row.addWidget(form)
             row.addStretch(1)
             edit = QPushButton(tr("編集"))
             edit.clicked.connect(
@@ -2376,6 +2397,12 @@ class SettingsDialog(QDialog):
 
     def _toggle_emotion_enabled(self, emotion, checked):
         self.cfg.setdefault("emotion_enabled", {})[emotion] = checked
+        core.save_json(CONFIG_PATH, self.cfg)
+        if getattr(self, "main", None) is not None and hasattr(self.main, "refresh_from_settings"):
+            self.main.refresh_from_settings()
+
+    def _set_state_image_flow(self, flow):
+        self.cfg.setdefault("state_image_flow", {})["speaking"] = bool(flow)
         core.save_json(CONFIG_PATH, self.cfg)
         if getattr(self, "main", None) is not None and hasattr(self.main, "refresh_from_settings"):
             self.main.refresh_from_settings()
@@ -2541,6 +2568,32 @@ class SettingsDialog(QDialog):
         link_layout.addWidget(self.mismatch_label)
         self._update_mismatch()
         layout.addWidget(link_group)
+        chat_group = make_group(tr("連携チャット"))
+        chat_layout = QVBoxLayout(chat_group)
+        reg_row = QHBoxLayout()
+        self.lines_chat_label = QLabel("")
+        reg_row.addWidget(self.lines_chat_label)
+        reg_row.addSpacing(18)
+        reg_btn = QPushButton(tr("現在のチャットを連携先に登録"))
+        reg_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        reg_btn.clicked.connect(self._register_lines_chat)
+        reg_row.addWidget(reg_btn)
+        clear_btn = QPushButton(tr("解除"))
+        clear_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        clear_btn.clicked.connect(self._clear_lines_chat)
+        reg_row.addWidget(clear_btn)
+        reg_row.addStretch(1)
+        chat_layout.addLayout(reg_row)
+        self.lines_monitor = QCheckBox(tr("ひとこと監視モニターを使う"))
+        self.lines_monitor.setChecked(
+            bool(self.cfg.get("lines_monitor_enabled", False)))
+        self.lines_monitor.toggled.connect(self._toggle_lines_monitor)
+        chat_layout.addWidget(self.lines_monitor)
+        chat_layout.addWidget(QLabel(tr(
+            "有効にすると、登録したチャットを小さな最小化ウィンドウで開いて、"
+            "新しい投稿を自動で取り込みます（タブを開いておく必要がなくなります）。")))
+        layout.addWidget(chat_group)
+        self._refresh_lines_chat_label()
         layout.addStretch(1)
         last = self.main.hub.last_lines_at
         layout.addWidget(QLabel(tr(
@@ -2553,6 +2606,39 @@ class SettingsDialog(QDialog):
         LinesEditor(self.main.store, self.cfg, self).exec()
         if hasattr(self.main, "next_line"):
             self.main.next_line()
+
+    def _refresh_lines_chat_label(self):
+        chat = self.cfg.get("lines_chat") or {}
+        title = chat.get("title") or ""
+        if title:
+            self.lines_chat_label.setText(
+                tr("登録済み: {title}", title=title))
+        else:
+            self.lines_chat_label.setText(tr("未登録"))
+
+    def _register_lines_chat(self):
+        cid = self.main.hub.chat_id
+        if not cid:
+            QMessageBox.information(
+                self, tr("未検出"),
+                tr("現在のチャットがまだ検出できていません。"
+                "YoMuse連携が有効なタブを開いてから試してください。"))
+            return
+        self.cfg["lines_chat"] = {
+            "chat_id": cid,
+            "title": self.main.hub.chat_title or "",
+            "url": self.main.hub.chat_url or ""}
+        core.save_json(CONFIG_PATH, self.cfg)
+        self._refresh_lines_chat_label()
+
+    def _clear_lines_chat(self):
+        self.cfg["lines_chat"] = None
+        core.save_json(CONFIG_PATH, self.cfg)
+        self._refresh_lines_chat_label()
+
+    def _toggle_lines_monitor(self, checked):
+        self.cfg["lines_monitor_enabled"] = bool(checked)
+        core.save_json(CONFIG_PATH, self.cfg)
 
     def _update_mismatch(self):
         if core.prompt_mismatch(self.cfg):
@@ -3723,6 +3809,7 @@ class AvatarWindow(QMainWindow):
         self.face_canvas.setSizePolicy(QSizePolicy.Expanding,
                                        QSizePolicy.Expanding)
         self.face_canvas.configure(self.cfg)
+        self.face_canvas.cycle_callback = self._on_face_cycle
         layout.addWidget(self.face_canvas)
         return frame
 
@@ -4155,6 +4242,15 @@ class AvatarWindow(QMainWindow):
             existing = core.emotion_image_paths(self.cfg, "thinking")
             if existing:
                 slot = "thinking"
+        if not existing and self.state == "speaking":
+            existing = core.emotion_image_paths(self.cfg, "speaking")
+            if existing:
+                slot = "speaking"
+        # Flow form applies only while the speaking slot is on screen;
+        # every other slot keeps the normal motion/bob painting.
+        self.face_canvas.flow_mode = (
+            slot == "speaking"
+            and core.state_image_flow(self.cfg, "speaking"))
         if not existing:
             existing = core.emotion_image_paths(self.cfg, self.emotion)
         if not existing:
@@ -4166,7 +4262,16 @@ class AvatarWindow(QMainWindow):
                     getattr(self, "_face_path", None) not in existing:
                 first = getattr(self, "_face_path", None) is None
                 self._face_emotion = slot
-                self._face_path = random.choice(existing)
+                if slot == "speaking":
+                    # Multi-image speaking slots re-pick at random,
+                    # excluding the image shown last time the slot was
+                    # active, so consecutive showings differ.
+                    self._face_path = core.pick_state_image(
+                        existing,
+                        getattr(self, "_speaking_last_path", None))
+                    self._speaking_last_path = self._face_path
+                else:
+                    self._face_path = random.choice(existing)
                 self.face_canvas.set_image(
                     self._face_path, instant=first or slot == "thinking" or self.state == "speaking")
             return
@@ -4183,13 +4288,31 @@ class AvatarWindow(QMainWindow):
             f"{initial}\n{image_slot_label(slot)}")
         self.face_canvas.set_image(None)
 
+    def _on_face_cycle(self):
+        """The speaking slot's animation completed one loop: advance
+        to a randomly re-picked image (never the one just shown, when
+        there is a choice). Other slots keep looping the same image,
+        as before."""
+        if self.state != "speaking" or \
+                getattr(self, "_face_emotion", None) != "speaking":
+            return
+        existing = core.emotion_image_paths(self.cfg, "speaking")
+        if len(existing) <= 1:
+            return
+        nxt = core.pick_state_image(existing, self._face_path)
+        if nxt and nxt != self._face_path:
+            self._face_path = nxt
+            self._speaking_last_path = nxt
+            self.face_canvas.set_image(nxt, instant=True)
+
     def _animate(self):
         """Speaking bob / wave bars / frame hue; Ken Burns motion is
         handled inside FaceCanvas."""
         import math
         t = time.time() - self._anim_start
         if hasattr(self, "face_canvas"):
-            if self.state == "speaking":
+            if self.state == "speaking" and \
+                    not getattr(self.face_canvas, "flow_mode", False):
                 phase = (t / 0.46) % 1.0
                 wave = 0.5 - 0.5 * math.cos(phase * 2 * math.pi)
                 self.face_canvas.bob_scale = 1.0 + 0.04 * wave
@@ -4885,7 +5008,8 @@ def main(argv=None):
             cfg["voice"] = disk_voice
         return {"voice": cfg.get("voice", {}),
                 "avatar_sync": True,
-                "extra_enabled": cfg.get("extra_enabled", False)}
+                "extra_enabled": cfg.get("extra_enabled", False),
+                "lines_sync": core.lines_sync_payload(cfg)}
 
     def _settings_listener(payload):
         incoming = payload.get("voice") or {}

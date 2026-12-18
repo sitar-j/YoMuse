@@ -51,7 +51,8 @@
   "name": "YoMuse",
   "permissions": [
     "storage",
-    "tabs"
+    "tabs",
+    "alarms"
   ],
   "commands": {
     "stop-reading": {
@@ -62,5 +63,5 @@
       }
     }
   },
-  "version": "1.0.4"
+  "version": "1.1.0"
 }

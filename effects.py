@@ -19,6 +19,11 @@ KEN_BURNS_PATTERNS = ["linear", "arc", "wave", "spiral_in", "zigzag",
 TRANSITION_EFFECTS = ["crossfade", "zoom", "wipe", "grid", "shutter",
                       "slide", "fade_black"]
 
+# Flow form only: how long the last frame of a finished animation loop
+# stays on screen, fading out over the restarted loop, so the loop
+# seam does not jump even for assets whose first/last frames differ.
+SEAM_FADE_MS = 350
+
 
 def _ease(t):
     return 0.5 - 0.5 * math.cos(max(0.0, min(1.0, t)) * math.pi)
@@ -48,9 +53,22 @@ class FaceCanvas(QWidget):
         self._motion_started = False
         self.bob_scale = 1.0
         self.bob_dy = 0.0
+        # Flow form (流す): the current image plays as-is — no Ken
+        # Burns, no breathing, no speaking bob layered on top. Set by
+        # the app while a flow-mode state image (e.g. 会話中) is shown.
+        self.flow_mode = False
         self.placeholder = ""
         self._movie = None
         self._movie_path = None
+        self._movie_last_frame = -1
+        # Called with no arguments each time the current animation
+        # completes one full loop (frame number wraps to the start).
+        # The app uses it to rotate multi-image state slots.
+        self.cycle_callback = None
+        # Loop-seam fade (flow form only): the pre-wrap frame kept as
+        # a fading overlay over the restarted loop, and when it began.
+        self._seam_pixmap = None
+        self._seam_start = None
 
     # ---------------------------------------------------------- API
     def _stop_movie(self):
@@ -59,10 +77,60 @@ class FaceCanvas(QWidget):
             self._movie.deleteLater()
             self._movie = None
             self._movie_path = None
+        self._movie_last_frame = -1
+        self._seam_pixmap = None
+        self._seam_start = None
+
+    # ------------------------------------------------- loop seam
+    def _begin_seam_fade(self, pixmap):
+        """Start the seam crossfade from ``pixmap`` (the last frame
+        of the loop that just ended) over the restarted animation."""
+        self._seam_pixmap = pixmap
+        self._seam_start = time.time()
+
+    def _seam_fade_opacity(self, now=None):
+        """Opacity of the loop-seam overlay, 0 when no fade is live.
+
+        Only flow form smooths the seam: other forms layer Ken Burns
+        / breathing / bob over the loop anyway, so the hard cut there
+        is part of the existing look and stays untouched."""
+        if not self.flow_mode or self._seam_pixmap is None \
+                or self._seam_start is None:
+            return 0.0
+        if now is None:
+            now = time.time()
+        progress = (now - self._seam_start) * 1000.0 / SEAM_FADE_MS
+        if progress >= 1.0:
+            self._seam_pixmap = None
+            self._seam_start = None
+            return 0.0
+        return 1.0 - _ease(progress)
 
     def _movie_frame_changed(self, _frame):
         if self._movie is None:
             return
+        wrapped = 0 <= _frame < self._movie_last_frame
+        movie_before = self._movie
+        path_before = self._movie_path
+        last_pix = self._current
+        if wrapped and self.cycle_callback is not None:
+            try:
+                self.cycle_callback()
+            except Exception:
+                pass
+        self._movie_last_frame = _frame
+        if self._movie is None:
+            return
+        if wrapped and self.flow_mode \
+                and self._movie is movie_before \
+                and self._movie_path == path_before \
+                and not last_pix.isNull():
+            # The same animation looped in flow form: fade its last
+            # frame out over the restarted loop so the seam does not
+            # jump. When the cycle callback swapped the image on this
+            # wrap instead, set_image's normal transition already
+            # covers the change, so no seam fade is started.
+            self._begin_seam_fade(last_pix)
         pix = QPixmap.fromImage(self._movie.currentImage())
         if not pix.isNull():
             self._current = pix
@@ -203,14 +271,21 @@ class FaceCanvas(QWidget):
         elapsed = now - state["image_start"]
         phase = (elapsed % (cycle * 2)) / cycle
         t = phase if phase <= 1.0 else 2.0 - phase
-        scale, dx, dy = self._ken_transform(t, state)
-        if state["motion"] == "breathing":
-            # Original avatar-page motion: a slow, subtle 8-second breath.
-            breath = 0.5 - 0.5 * math.cos(
-                (now % 8.0) / 8.0 * 2 * math.pi)
-            scale *= 1.0 + 0.012 * breath
-            dy -= 0.004 * breath
-        scale *= self.bob_scale * extra_scale
+        if self.flow_mode:
+            # Play the (animated) image as-is: identity transform and
+            # no bob, whatever the motion settings say.
+            scale, dx, dy = 1.0, 0.0, 0.0
+            bob_scale, bob_dy = 1.0, 0.0
+        else:
+            scale, dx, dy = self._ken_transform(t, state)
+            if state["motion"] == "breathing":
+                # Original avatar-page motion: a slow, subtle 8-second breath.
+                breath = 0.5 - 0.5 * math.cos(
+                    (now % 8.0) / 8.0 * 2 * math.pi)
+                scale *= 1.0 + 0.012 * breath
+                dy -= 0.004 * breath
+            bob_scale, bob_dy = self.bob_scale, self.bob_dy
+        scale *= bob_scale * extra_scale
         w, h = rect.width(), rect.height()
         pan_scan = state["fit_mode"] != "letterbox"
         if pan_scan:  # fill, crop overflow
@@ -225,7 +300,7 @@ class FaceCanvas(QWidget):
             cover = max(1.0, w / dw, h / dh)
             dw, dh = dw * cover, dh * cover
         x = rect.x() + (w - dw) / 2 + dx * w
-        y = rect.y() + (h - dh) / 2 + dy * h + self.bob_dy * h
+        y = rect.y() + (h - dh) / 2 + dy * h + bob_dy * h
         if pan_scan:
             # Pan, breathing dy and bob can ask for more travel than
             # the current zoom's overflow allows (e.g. edge_scan pans
@@ -274,6 +349,14 @@ class FaceCanvas(QWidget):
 
         if self._previous.isNull() or progress >= 1.0:
             self._draw_pixmap(painter, self._current, rect)
+            # Flow-form loop seam: the previous loop's last frame
+            # fades out over the restarted animation. _draw_pixmap
+            # uses the identity transform in flow mode, so the fade
+            # adds no Ken Burns / bob / scale of its own.
+            seam_opacity = self._seam_fade_opacity()
+            if seam_opacity > 0.0:
+                self._draw_pixmap(painter, self._seam_pixmap, rect,
+                                  seam_opacity)
         elif effect == "crossfade":
             self._draw_pixmap(painter, self._previous, rect, 1.0 - e,
                               state=self._previous_state)

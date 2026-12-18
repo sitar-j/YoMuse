@@ -34,8 +34,9 @@ def enabled_emotions(cfg):
     return [e for e in base if e == "neutral" or flags.get(e, e in EMOTIONS)]
 STATES = ["idle", "thinking", "speaking"]
 # Optional state-image slots (not emotions): image/thinking/ is shown
-# only while Muse is thinking, falling back to the current face.
-STATE_IMAGE_STATES = ["thinking"]
+# only while Muse is thinking, image/speaking/ only while the chat
+# voice is speaking; both fall back to the current face when empty.
+STATE_IMAGE_STATES = ["thinking", "speaking"]
 SCENES = ["any", "morning", "daytime", "evening", "night", "weekend"]
 CATEGORIES = ["base", "time", "season", "weather", "state"]
 # One-liner gate (1.03): a line belongs to exactly one category and,
@@ -81,6 +82,7 @@ DEFAULT_CONFIG = {
     },
     "apps": [],                # [{name,path,args,workdir,delay,minimized,close_on_exit,enabled,health_port}]
     "emotion_images": {},      # emotion -> [paths]
+    "state_image_flow": {},    # state slot -> True = play as-is (flow)
     "chat_base_emotions": {},  # chat_id -> {label, emotion}
     "base_emotion": "neutral",
     "emotion_detection": True,
@@ -136,6 +138,8 @@ DEFAULT_CONFIG = {
     "active_profile": None,          # profile the settings last matched
     "active_profile_hash": None,     # config_hash at that moment
     "lines_prompt_generated_with": None,  # snapshot for mismatch detection
+    "lines_chat": None,        # registered one-liner chat {chat_id, title, url}
+    "lines_monitor_enabled": False,  # ひとこと監視モニター (opt-in)
     "first_run_done": False,
 }
 
@@ -476,6 +480,20 @@ def lines_schedule(cfg):
 def lines_mode(cfg):
     mode = (cfg or {}).get("lines_mode", "public")
     return mode if mode in LINE_MODES else "public"
+
+
+def lines_sync_payload(cfg):
+    """Settings-sync payload for the extension's one-liner side chat.
+
+    Carries the registered lines chat id (the extension treats that
+    chat as sync-only: no avatar state, no auto-read, marker posts
+    still forwarded) and, only while the ひとこと監視モニター is
+    enabled, the chat URL the monitor window should keep open."""
+    chat = (cfg or {}).get("lines_chat") or {}
+    enabled = bool((cfg or {}).get("lines_monitor_enabled", False))
+    return {"chat_id": chat.get("chat_id") or None,
+            "monitor_enabled": enabled,
+            "url": (chat.get("url") or None) if enabled else None}
 
 
 # One-liner library/posting settings shared by every settings
@@ -1552,6 +1570,28 @@ def ensure_image_folders(extra_enabled=False):
                 + (EXTRA_EMOTIONS if extra_enabled else []))
     for emotion in emotions:
         image_dir(emotion).mkdir(parents=True, exist_ok=True)
+
+
+def state_image_flow(cfg, state):
+    """True when a state-image slot is in 流す (flow) form: animated
+    images play as-is, without Ken Burns / breathing / bob on top.
+    Only meaningful for slots in STATE_IMAGE_STATES."""
+    return bool(((cfg or {}).get("state_image_flow") or {}).get(state, False))
+
+
+def pick_state_image(paths, current):
+    """Pick a state slot's next image from ``paths``.
+
+    Always a random re-pick, excluding ``current`` when there is a
+    choice, so consecutive cycles visibly differ.  A single registered
+    image simply loops.  (A legacy ``state_image_rotation`` value in an
+    old config is ignored: rotation is no longer configurable.)"""
+    if not paths:
+        return None
+    if len(paths) == 1:
+        return paths[0]
+    choices = [p for p in paths if p != current] or list(paths)
+    return random.choice(choices)
 
 
 def emotion_image_paths(cfg, emotion):

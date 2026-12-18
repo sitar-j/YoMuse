@@ -160,5 +160,82 @@ class KenBurnsContinuity(unittest.TestCase):
                 self.tearDown()
 
 
+class _FakeMovie:
+    """Stand-in for QMovie: only currentImage() is used by the
+    frame-changed handler."""
+
+    def currentImage(self):
+        return object()
+
+
+class _FramePixmap(_QPixmap):
+    @staticmethod
+    def fromImage(_image):
+        return _QPixmap("frame.png")
+
+
+class LoopSeamFade(unittest.TestCase):
+    """Flow form: a looped animation fades its last frame out over
+    the restarted loop (player-side seam smoothing, 1.10)."""
+
+    def setUp(self):
+        self.now = 2000.0
+        self._real_time = effects.time.time
+        effects.time.time = lambda: self.now
+        self._real_pixmap = effects.QPixmap
+        effects.QPixmap = _FramePixmap
+        self.canvas = effects.FaceCanvas()
+        self.canvas.flow_mode = True
+        self.canvas._movie = _FakeMovie()
+        self.canvas._movie_path = "a.webp"
+        self.canvas._movie_last_frame = 7
+        self.canvas._current = _QPixmap("last.png")
+
+    def tearDown(self):
+        effects.time.time = self._real_time
+        effects.QPixmap = self._real_pixmap
+
+    def test_wrap_starts_fade_and_opacity_decays(self):
+        last = self.canvas._current
+        self.canvas._movie_frame_changed(0)
+        self.assertIs(self.canvas._seam_pixmap, last)
+        self.assertEqual(self.canvas._seam_fade_opacity(), 1.0)
+        self.now += effects.SEAM_FADE_MS / 2000.0
+        self.assertAlmostEqual(self.canvas._seam_fade_opacity(), 0.5)
+        self.now += effects.SEAM_FADE_MS / 1000.0
+        self.assertEqual(self.canvas._seam_fade_opacity(), 0.0)
+        self.assertIsNone(self.canvas._seam_pixmap)
+
+    def test_cycle_callback_still_fires_on_wrap(self):
+        calls = []
+        self.canvas.cycle_callback = lambda: calls.append(1)
+        self.canvas._movie_frame_changed(0)
+        self.assertEqual(calls, [1])
+        # Same image kept looping: the seam fade applies as well.
+        self.assertIsNotNone(self.canvas._seam_pixmap)
+
+    def test_no_fade_outside_flow_mode(self):
+        self.canvas.flow_mode = False
+        self.canvas._movie_frame_changed(0)
+        self.assertIsNone(self.canvas._seam_pixmap)
+        self.assertEqual(self.canvas._seam_fade_opacity(), 0.0)
+
+    def test_no_fade_when_callback_swaps_image(self):
+        def swap():
+            self.canvas._movie = _FakeMovie()
+            self.canvas._movie_path = "other.webp"
+
+        self.canvas.cycle_callback = swap
+        self.canvas._movie_frame_changed(0)
+        # The normal image transition covers an image change; the
+        # seam fade must not be started on top of it.
+        self.assertIsNone(self.canvas._seam_pixmap)
+
+    def test_no_fade_without_wrap(self):
+        self.canvas._movie_last_frame = 2
+        self.canvas._movie_frame_changed(3)
+        self.assertIsNone(self.canvas._seam_pixmap)
+
+
 if __name__ == "__main__":
     unittest.main()
