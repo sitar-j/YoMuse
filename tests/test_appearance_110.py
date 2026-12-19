@@ -370,5 +370,87 @@ class FontPipelineTests(unittest.TestCase):
                          "#55ffff")
 
 
+class FontPickerDataTests(unittest.TestCase):
+    """Round-2 #20/#21: the app's own font picker replaced
+    QFontDialog (confirmed picks never reached the settings on the
+    target machine, and its writing system could not be
+    preselected). These cover the picker's data decisions in core:
+    which writing system a language picks from, the sample text,
+    and the family-list filtering."""
+
+    def test_writing_system_per_language(self):
+        self.assertEqual(core.font_writing_system("ja"), "Japanese")
+        self.assertEqual(core.font_writing_system("ko"), "Korean")
+        self.assertEqual(core.font_writing_system("zh-CN"),
+                         "SimplifiedChinese")
+        self.assertEqual(core.font_writing_system("zh-TW"),
+                         "TraditionalChinese")
+        for code in ("en", "es", "fr", "de", "pt", "it", "", None):
+            self.assertEqual(core.font_writing_system(code), "Latin",
+                             code)
+
+    def test_sample_text_for_every_app_language(self):
+        import i18n
+        for code in i18n.LANGUAGE_CODES:
+            text = core.font_sample_text(code)
+            self.assertTrue(text, code)
+        self.assertEqual(core.font_sample_text("xx"),
+                         core.font_sample_text("en"))
+
+    def test_filtered_list_is_system_families_only(self):
+        self.assertEqual(
+            core.font_families_for_display(
+                ["Arial", "Yu Gothic", "Meiryo"],
+                ["Yu Gothic", "Meiryo"], False),
+            ["Yu Gothic", "Meiryo"])
+
+    def test_show_all_puts_system_families_first(self):
+        self.assertEqual(
+            core.font_families_for_display(
+                ["Arial", "Yu Gothic", "Courier", "Meiryo"],
+                ["Yu Gothic", "Meiryo"], True),
+            ["Yu Gothic", "Meiryo", "Arial", "Courier"])
+
+    def test_family_display_dedupes(self):
+        self.assertEqual(
+            core.font_families_for_display(
+                ["Arial", "Arial"], ["Arial"], True), ["Arial"])
+        self.assertEqual(
+            core.font_families_for_display([], [], False), [])
+
+
+class GenerationPromptTests(unittest.TestCase):
+    """Round-2 #18: the 動画 generation request must ask for the
+    finished animated WebP as the deliverable (an mp4 cannot be
+    registered in 感情と画像）, not a video file the user would
+    have to convert. The prompt is built in app.py's settings
+    dialog, so this checks the source text and its EN translation
+    rather than importing the GUI module."""
+
+    @classmethod
+    def setUpClass(cls):
+        root = Path(__file__).resolve().parent.parent
+        cls.app_src = (root / "app.py").read_text(encoding="utf-8")
+        cls.i18n_src = (root / "i18n.py").read_text(encoding="utf-8")
+
+    def test_video_prompt_delivers_webp(self):
+        self.assertIn("短い動画を生成し、ループ再生するアニメーション",
+                      self.app_src)
+        self.assertIn("WebPに変換してください", self.app_src)
+        self.assertIn("変換したアニメーションWebPをファイルに保存し",
+                      self.app_src)
+        self.assertIn("そのまま登録します", self.app_src)
+
+    def test_video_prompt_no_longer_delivers_a_video_file(self):
+        self.assertNotIn("生成した動画はファイルに保存し",
+                         self.app_src)
+
+    def test_video_prompt_en_translation_follows(self):
+        self.assertIn("convert it into a looping animated WebP",
+                      self.i18n_src)
+        self.assertIn("save the converted animated WebP as a file",
+                      self.i18n_src)
+
+
 if __name__ == "__main__":
     unittest.main()

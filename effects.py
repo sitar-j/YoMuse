@@ -162,11 +162,13 @@ class FaceCanvas(QWidget):
                 and self._movie_path == path_before \
                 and not last_pix.isNull():
             # The same animation looped under the animation
-            # treatment: fade its last
-            # frame out over the restarted loop so the seam does not
-            # jump. When the cycle callback swapped the image on this
-            # wrap instead, set_image's normal transition already
-            # covers the change, so no seam fade is started.
+            # treatment: fade its last frame out over the restarted
+            # loop so the seam does not jump. When the cycle
+            # callback swapped the image on this wrap instead, the
+            # switch is covered by set_image itself — a real
+            # crossfade under the animation treatment, an instant
+            # swap under the still treatment — so no seam fade is
+            # started here either way.
             self._begin_seam_fade(last_pix)
         pix = QPixmap.fromImage(self._movie.currentImage())
         if not pix.isNull():

@@ -374,6 +374,70 @@ def font_text_color(entry, fallback):
     return fallback
 
 
+# ------------------------------------------------- custom font picker
+# The app's own font picker (QFontDialog failed two rounds in a row
+# on the target machine: confirmed picks never reached the settings,
+# and its writing-system/sample behaviour could not be controlled).
+# These helpers hold the picker's data decisions so they stay
+# testable without Qt; the dialog itself lives in app.py and reads
+# the installed families from QFontDatabase.
+
+# Qt writing-system name each app language's fonts are picked from.
+# Languages not listed are Latin-script for font purposes.
+FONT_WRITING_SYSTEMS = {
+    "ja": "Japanese",
+    "ko": "Korean",
+    "zh-CN": "SimplifiedChinese",
+    "zh-TW": "TraditionalChinese",
+}
+
+
+def font_writing_system(language):
+    """Qt writing-system name for an app language code."""
+    return FONT_WRITING_SYSTEMS.get(language or "", "Latin")
+
+
+# One sample sentence per app language, rendered live in the picker
+# so the user sees the chosen font on their own script.
+FONT_SAMPLE_TEXTS = {
+    "ja": "アバターが、あなたの言葉に耳を澄ましています。",
+    "en": "The avatar listens closely to your words.",
+    "zh-CN": "头像正在认真倾听你说的话。",
+    "zh-TW": "頭像正在認真聆聽你說的話。",
+    "ko": "아바타가 당신의 말에 귀를 기울이고 있습니다.",
+    "es": "El avatar escucha atentamente tus palabras.",
+    "fr": "L'avatar écoute attentivement vos paroles.",
+    "de": "Der Avatar hört Ihren Worten aufmerksam zu.",
+    "pt": "O avatar escuta atentamente as suas palavras.",
+    "it": "L'avatar ascolta attentamente le tue parole.",
+}
+
+
+def font_sample_text(language):
+    """Sample sentence for the font picker preview, in the app's
+    language (English when the language has no sample)."""
+    return FONT_SAMPLE_TEXTS.get(language or "",
+                                 FONT_SAMPLE_TEXTS["en"])
+
+
+def font_families_for_display(all_families, system_families,
+                              show_all):
+    """Family names the font picker lists.
+
+    Filtered (the default): only the families supporting the app
+    language's writing system, in the order given.  Show-all: every
+    installed family, with the writing-system families first (so
+    the relevant ones stay at the top) and the rest in their given
+    order; duplicates are dropped either way."""
+    if not show_all:
+        return list(system_families or [])
+    out = []
+    for name in list(system_families or []) + list(all_families or []):
+        if name not in out:
+            out.append(name)
+    return out
+
+
 def _hex_to_rgb(value):
     return tuple(int(value[i:i + 2], 16) for i in (1, 3, 5))
 
@@ -623,6 +687,7 @@ DEFAULT_CONFIG = {
     "lines_chat": None,        # registered one-liner chat {chat_id, title, url}
     "lines_monitor_enabled": False,  # ひとこと監視モニター (opt-in)
     "lines_monitor_anchor_at": None,  # monitor schedule fallback anchor
+    "lines_monitor_geometry": None,  # monitor window normal rect {x,y,w,h}
     "first_run_done": False,
 }
 
@@ -702,6 +767,14 @@ def load_config(path=None):
         cfg["lines_count"] = max(3, min(10, int(cfg.get("lines_count", 10))))
     except (TypeError, ValueError):
         cfg["lines_count"] = 10
+
+    # Monitor window geometry (1.10): the app remembers the
+    # one-liner monitor window's normal-state rectangle itself
+    # (Chromium's own --app placement loses the size under the
+    # minimize-at-launch / close-while-minimized cycle).  Anything
+    # unusable is dropped, leaving Chromium's placement in charge.
+    cfg["lines_monitor_geometry"] = normalize_monitor_geometry(
+        cfg.get("lines_monitor_geometry"))
 
     # Avatar motion: breathing is the fresh-install default. Existing
     # configs that explicitly enabled Ken Burns keep it; explicitly
@@ -1208,6 +1281,48 @@ def monitor_launch_decision(chat_capture_pending, chat_deadline, now):
     if chat_capture_pending and now < chat_deadline:
         return "defer"
     return "launch"
+
+
+def normalize_monitor_geometry(raw):
+    """Clean a stored monitor-window rectangle {x, y, w, h}, or None.
+
+    The rectangle is the monitor window's NORMAL-state bounds (the
+    Win32 rcNormalPosition), captured while the window may be
+    minimized, so it always describes where the window appears when
+    restored — a minimized capture cannot poison it with the
+    minimized position.  Non-numeric fields or sizes/positions
+    outside a sane range make the whole value unusable: the app
+    then leaves Chromium's own placement alone instead of restoring
+    garbage."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        x, y = float(raw["x"]), float(raw["y"])
+        w, h = float(raw["w"]), float(raw["h"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (100 <= w <= 10000 and 100 <= h <= 10000):
+        return None
+    if not (-10000 <= x <= 10000 and -10000 <= y <= 10000):
+        return None
+    return {"x": int(round(x)), "y": int(round(y)),
+            "w": int(round(w)), "h": int(round(h))}
+
+
+def monitor_geometry_changed(saved, current, tolerance=2):
+    """Whether a freshly read monitor rectangle should replace the
+    stored one.  `current` is normalized first: an unreadable
+    current value never overwrites a stored one, and the first
+    readable value always counts as a change.  Differences within
+    `tolerance` pixels (DPI rounding between captures) do not."""
+    current = normalize_monitor_geometry(current)
+    if current is None:
+        return False
+    saved = normalize_monitor_geometry(saved)
+    if saved is None:
+        return True
+    return any(abs(current[key] - saved[key]) > tolerance
+               for key in ("x", "y", "w", "h"))
 
 
 # One-liner library/posting settings shared by every settings
@@ -2385,6 +2500,36 @@ def pick_state_image(paths, current):
         return paths[0]
     choices = [p for p in paths if p != current] or list(paths)
     return random.choice(choices)
+
+
+def image_path_is_animated(path):
+    """Whether a path names an animated-image format (GIF/WebP).
+
+    The extension-level proxy the face canvas also applies before
+    opening a QMovie.  A single-frame file in one of these formats
+    still reports True; that is harmless for the switch decision,
+    because a crossfade between stills is the normal face-change
+    look anyway."""
+    if not path:
+        return False
+    return str(path).lower().endswith((".gif", ".webp"))
+
+
+def state_slot_switch_instant(form, next_path):
+    """Whether switching a state slot's image must be instant.
+
+    A switch that will play under the animation treatment — the
+    form forces it (「アニメーション用効果」), or 「自動」 meets
+    an animated image — crossfades between the outgoing and
+    incoming animations through the canvas's normal transition
+    machinery.  Under the still treatment (「静止画用効果」, or
+    「自動」 meeting a still) the switch degrades to instant, as
+    state-slot switches always were before the crossfade fix."""
+    if form == "animation":
+        return False
+    if form == "still":
+        return True
+    return not image_path_is_animated(next_path)
 
 
 def emotion_image_paths(cfg, emotion):

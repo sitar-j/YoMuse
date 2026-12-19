@@ -16,9 +16,9 @@ const end = src.indexOf('/*__PURE_END__*/');
 assert(begin !== -1 && end !== -1 && end > begin, 'pure block markers found');
 const factory = new Function(
   src.slice(begin, end)
-  + '; return { normalizeReadText, capChunks, splitSentences, planStreamChunks, completionBlockerIndex };');
+  + '; return { normalizeReadText, capChunks, splitSentences, planStreamChunks, completionBlockerIndex, isInvalidatedContextError };');
 const { normalizeReadText, splitSentences, planStreamChunks: planRaw,
-        completionBlockerIndex } = factory();
+        completionBlockerIndex, isInvalidatedContextError } = factory();
 // Mirror the real caller: the bubble text is normalized before planning.
 const planStreamChunks = (committed, current, opts) =>
   planRaw(committed, normalizeReadText(current), opts);
@@ -258,6 +258,27 @@ check('earliest pending segment is the blocker', () => {
     { agent: true, pending: true, read: false },
   ];
   assert.strictEqual(completionBlockerIndex(segs, 2), 1);
+});
+
+// (16) The context guard recognises exactly the error an orphaned
+// content script (extension reloaded/updated under it) raises, so
+// it can shut down quietly; other errors are not mistaken for it.
+check('invalidated-context error recognition', () => {
+  assert.strictEqual(
+    isInvalidatedContextError(
+      new Error('Extension context invalidated.')),
+    true);
+  assert.strictEqual(
+    isInvalidatedContextError(
+      new Error('Uncaught Error: Extension context invalidated.')),
+    true);
+  assert.strictEqual(
+    isInvalidatedContextError(new Error('synthesis failed')), false);
+  assert.strictEqual(isInvalidatedContextError(null), false);
+  assert.strictEqual(isInvalidatedContextError(undefined), false);
+  assert.strictEqual(isInvalidatedContextError({}), false);
+  assert.strictEqual(
+    isInvalidatedContextError({ message: 42 }), false);
 });
 
 console.log(`\n${passed} tests passed`);

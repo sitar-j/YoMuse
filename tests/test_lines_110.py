@@ -518,5 +518,114 @@ class TransientWindowTitleTests(unittest.TestCase):
         self.assertFalse(core.window_title_is_transient(None))
 
 
+class MonitorGeometryTests(unittest.TestCase):
+    """Round-2 #17: the app remembers the monitor window's size
+    itself (Chromium's --app placement loses it under the
+    minimize/close cycle). The stored rectangle is the window's
+    NORMAL-state bounds, restored at launch before minimizing."""
+
+    def test_normalize_accepts_a_plain_rect(self):
+        self.assertEqual(
+            core.normalize_monitor_geometry(
+                {"x": 100, "y": 50, "w": 800, "h": 600}),
+            {"x": 100, "y": 50, "w": 800, "h": 600})
+
+    def test_normalize_allows_negative_origins(self):
+        # A monitor left of the primary display has negative x.
+        geo = core.normalize_monitor_geometry(
+            {"x": -1200, "y": 224, "w": 900, "h": 1000})
+        self.assertEqual(geo["x"], -1200)
+
+    def test_normalize_rounds_floats(self):
+        self.assertEqual(
+            core.normalize_monitor_geometry(
+                {"x": 10.4, "y": 20.6, "w": 800.0, "h": 600.0}),
+            {"x": 10, "y": 21, "w": 800, "h": 600})
+
+    def test_normalize_rejects_unusable_values(self):
+        for raw in (None, "rect", [], {},
+                    {"x": 0, "y": 0, "w": 800},               # missing h
+                    {"x": 0, "y": 0, "w": 0, "h": 600},       # too small
+                    {"x": 0, "y": 0, "w": 800, "h": 99},      # too small
+                    {"x": 0, "y": 0, "w": 20000, "h": 600},   # too big
+                    {"x": -32000, "y": -32000, "w": 800, "h": 600},
+                    {"x": "a", "y": 0, "w": 800, "h": 600}):
+            self.assertIsNone(core.normalize_monitor_geometry(raw),
+                              raw)
+
+    def test_changed_first_reading_counts(self):
+        self.assertTrue(core.monitor_geometry_changed(
+            None, {"x": 0, "y": 0, "w": 800, "h": 600}))
+
+    def test_changed_unreadable_current_never_overwrites(self):
+        saved = {"x": 0, "y": 0, "w": 800, "h": 600}
+        self.assertFalse(core.monitor_geometry_changed(saved, None))
+        self.assertFalse(core.monitor_geometry_changed(
+            saved, {"x": -32000, "y": -32000, "w": 800, "h": 600}))
+
+    def test_changed_within_tolerance_is_quiet(self):
+        saved = {"x": 100, "y": 100, "w": 800, "h": 600}
+        self.assertFalse(core.monitor_geometry_changed(
+            saved, {"x": 101, "y": 99, "w": 802, "h": 600}))
+
+    def test_changed_real_resize_counts(self):
+        saved = {"x": 100, "y": 100, "w": 800, "h": 600}
+        self.assertTrue(core.monitor_geometry_changed(
+            saved, {"x": 100, "y": 100, "w": 1024, "h": 600}))
+        self.assertTrue(core.monitor_geometry_changed(
+            saved, {"x": 300, "y": 100, "w": 800, "h": 600}))
+
+    def test_load_config_sanitizes_geometry(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "config.json"
+            path.write_text(
+                '{"lines_monitor_geometry": '
+                '{"x": 5, "y": 6, "w": 700, "h": 500}}',
+                encoding="utf-8")
+            cfg = core.load_config(str(path))
+            self.assertEqual(cfg["lines_monitor_geometry"],
+                             {"x": 5, "y": 6, "w": 700, "h": 500})
+            path.write_text(
+                '{"lines_monitor_geometry": {"x": 0, "y": 0, '
+                '"w": 10, "h": 10}}', encoding="utf-8")
+            cfg = core.load_config(str(path))
+            self.assertIsNone(cfg["lines_monitor_geometry"])
+
+
+class StateSlotSwitchTests(unittest.TestCase):
+    """Round-2 #19: speaking-slot image switches crossfade under
+    the animation treatment and degrade to instant under the still
+    treatment (they used to be instant always, so no crossfade ever
+    appeared inside the slot)."""
+
+    def test_animated_path_detection(self):
+        self.assertTrue(core.image_path_is_animated("a/b.webp"))
+        self.assertTrue(core.image_path_is_animated("a/b.GIF"))
+        self.assertFalse(core.image_path_is_animated("a/b.png"))
+        self.assertFalse(core.image_path_is_animated("a/b.jpg"))
+        self.assertFalse(core.image_path_is_animated(""))
+        self.assertFalse(core.image_path_is_animated(None))
+
+    def test_animation_form_always_fades(self):
+        self.assertFalse(core.state_slot_switch_instant(
+            "animation", "face.png"))
+        self.assertFalse(core.state_slot_switch_instant(
+            "animation", "talk.webp"))
+
+    def test_still_form_always_instant(self):
+        self.assertTrue(core.state_slot_switch_instant(
+            "still", "talk.webp"))
+        self.assertTrue(core.state_slot_switch_instant(
+            "still", "face.png"))
+
+    def test_auto_follows_the_image(self):
+        self.assertFalse(core.state_slot_switch_instant(
+            "auto", "talk.webp"))
+        self.assertFalse(core.state_slot_switch_instant(
+            "auto", "talk.gif"))
+        self.assertTrue(core.state_slot_switch_instant(
+            "auto", "face.png"))
+
+
 if __name__ == "__main__":
     unittest.main()

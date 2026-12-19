@@ -17,6 +17,68 @@
 // (browser built-in speechSynthesis, spoken here in the page).
 'use strict';
 
+// ---- Extension-context guard ----
+// When the extension is reloaded or updated, content scripts already
+// injected into open pages are orphaned: chrome.runtime.id goes away
+// and every chrome.* call throws "Extension context invalidated".
+// Detect that once and shut this copy down quietly — observers
+// disconnected, timers cleared, no further chrome calls — instead
+// of throwing an uncaught error on every new chat bubble. A page
+// reload injects the fresh script and everything resumes.
+let contextDead = false;
+const scriptTimers = [];
+function every(fn, ms) {
+  const id = setInterval(fn, ms);
+  scriptTimers.push(id);
+  return id;
+}
+function shutdownOrphanedScript() {
+  if (contextDead) return;
+  contextDead = true;
+  for (const id of scriptTimers) clearInterval(id);
+  scriptTimers.length = 0;
+  try {
+    if (linesHeartbeatTimer) {
+      clearInterval(linesHeartbeatTimer);
+      linesHeartbeatTimer = null;
+    }
+  } catch (e) { /* heartbeat not armed yet */ }
+  try { observer.disconnect(); } catch (e) { /* not observing yet */ }
+  try { avatarObserver.disconnect(); } catch (e) { /* not yet */ }
+}
+function extAlive() {
+  if (contextDead) return false;
+  try {
+    if (!chrome.runtime || !chrome.runtime.id) {
+      throw new Error('Extension context invalidated');
+    }
+    return true;
+  } catch (e) {
+    shutdownOrphanedScript();
+    return false;
+  }
+}
+// chrome.i18n.getMessage that never throws: '' once the context is
+// gone (callers fall back to their literal default).
+function i18nMsg(key) {
+  if (!extAlive()) return '';
+  try {
+    return chrome.i18n.getMessage(key) || '';
+  } catch (e) {
+    if (isInvalidatedContextError(e)) shutdownOrphanedScript();
+    return '';
+  }
+}
+// chrome.storage.sync.set that never throws.
+function storageSet(values) {
+  if (!extAlive()) return;
+  try {
+    chrome.storage.sync.set(values);
+  } catch (e) {
+    if (isInvalidatedContextError(e)) shutdownOrphanedScript();
+  }
+}
+
 const DEFAULTS = {
   enabled: true, // master on/off: false stops playback, suppresses auto-read, hides bubble buttons
   engineType: 'api',
@@ -60,11 +122,13 @@ let playing = false;
 let currentSide = null; // side of the sentence now playing/synthesizing
 
 chrome.storage.sync.get(DEFAULTS, (s) => {
+  if (!extAlive()) return;
   settings = { ...DEFAULTS, ...s };
   applyEnabled();
 });
 let applyingAppSettings = false;
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (!extAlive()) return;
   if (area !== 'sync') return;
   for (const [k, v] of Object.entries(changes)) settings[k] = v.newValue;
   if ('enabled' in changes) applyEnabled();
@@ -158,15 +222,23 @@ function extensionSideToApp(side) {
 }
 
 function appFetch(url, options) {
+  if (!extAlive()) {
+    return Promise.reject(new Error('Extension context invalidated'));
+  }
   return new Promise((resolve, reject) => {
-    chrome.runtime.sendMessage({ type: 'app-fetch', url, options }, (res) => {
-      if (chrome.runtime.lastError || !res || res.error) {
-        reject(new Error(res?.error || 'app-fetch failed')); return;
-      }
-      resolve({ ok: res.ok, status: res.status,
-        json: async () => JSON.parse(res.text),
-        text: async () => res.text });
-    });
+    try {
+      chrome.runtime.sendMessage({ type: 'app-fetch', url, options }, (res) => {
+        if (chrome.runtime.lastError || !res || res.error) {
+          reject(new Error(res?.error || 'app-fetch failed')); return;
+        }
+        resolve({ ok: res.ok, status: res.status,
+          json: async () => JSON.parse(res.text),
+          text: async () => res.text });
+      });
+    } catch (e) {
+      if (isInvalidatedContextError(e)) shutdownOrphanedScript();
+      reject(e);
+    }
   });
 }
 // The app registers one chat as the one-liner link target. A tab
@@ -185,7 +257,7 @@ function applyLinesSync(ls) {
   if (next.linesChatId !== settings.linesChatId
       || next.linesHeartbeatSec !== settings.linesHeartbeatSec) {
     Object.assign(settings, next);
-    chrome.storage.sync.set(next);
+    storageSet(next);
   }
   armLinesHeartbeat();
 }
@@ -236,7 +308,7 @@ async function syncSettingsFromApp() {
       ...appSidePatch('user', voice.user),
     };
     applyingAppSettings = true;
-    await chrome.storage.sync.set(patch);
+    storageSet(patch);
     Object.assign(settings, patch);
     applyingAppSettings = false;
   } catch (e) { /* app not running: keep local settings */ }
@@ -257,10 +329,10 @@ async function reportVoiceSettingsToApp() {
         updated_at: now,
       } }),
     });
-    chrome.storage.sync.set({ voiceUpdatedAt: now });
+    storageSet({ voiceUpdatedAt: now });
   } catch (e) { /* app not running: reported on next change */ }
 }
-setInterval(syncSettingsFromApp, 30000);
+every(syncSettingsFromApp, 30000);
 setTimeout(syncSettingsFromApp, 1500);
 
 function isUserBubble(bubble) {
@@ -488,6 +560,16 @@ function completionBlockerIndex(segments, selfIndex) {
   }
   return -1;
 }
+
+// True for the error Chrome raises when an orphaned content script
+// (the extension was reloaded or updated under it) touches a
+// chrome.* API: "Extension context invalidated". The context guard
+// at the top of this script uses it to shut the orphaned copy down
+// quietly instead of throwing on every bubble.
+function isInvalidatedContextError(err) {
+  return !!err && typeof err.message === 'string'
+    && err.message.includes('Extension context invalidated');
+}
 /*__PURE_END__*/
 
 const recentReads = new Map(); // `${side}:${text}` -> timestamp of last enqueue
@@ -666,12 +748,23 @@ let prefetched = null; // { key, promise } for the next queue item
 const keyOf = (item) => `${item.side}:${item.text}`;
 
 function synthPromise(item) {
-  const attempt = () => chrome.runtime.sendMessage(
-    { type: 'synthesize', text: item.text, voice: voiceFor(item.side) }
-  ).then((res) => {
-    if (!res || !res.ok) throw new Error(res?.error || 'synthesis failed');
-    return res.audioUrl;
-  });
+  const attempt = () => {
+    if (!extAlive()) {
+      return Promise.reject(new Error('Extension context invalidated'));
+    }
+    let sent;
+    try {
+      sent = chrome.runtime.sendMessage(
+        { type: 'synthesize', text: item.text, voice: voiceFor(item.side) });
+    } catch (e) {
+      if (isInvalidatedContextError(e)) shutdownOrphanedScript();
+      return Promise.reject(e);
+    }
+    return sent.then((res) => {
+      if (!res || !res.ok) throw new Error(res?.error || 'synthesis failed');
+      return res.audioUrl;
+    });
+  };
   // Retries: a service-worker restart mid-synthesis loses the
   // response and used to skip the sentence silently.
   return attempt()
@@ -732,7 +825,7 @@ toggleBtn.type = 'button';
 toggleBtn.id = 'yomuse-toggle';
 toggleBtn.addEventListener('click', () => {
   settings.enabled = settings.enabled === false;
-  chrome.storage.sync.set({ enabled: settings.enabled });
+  storageSet({ enabled: settings.enabled });
   applyEnabled();
 });
 document.body.appendChild(toggleBtn);
@@ -742,7 +835,7 @@ function applyEnabled() {
   document.body.classList.toggle('yomuse-off', !on);
   toggleBtn.textContent = on ? '🔊' : '🔇';
   toggleBtn.classList.toggle('yomuse-toggle-off', !on);
-  toggleBtn.title = chrome.i18n.getMessage(on ? 'toggleTitleOn' : 'toggleTitleOff') || 'YoMuse';
+  toggleBtn.title = i18nMsg(on ? 'toggleTitleOn' : 'toggleTitleOff') || 'YoMuse';
   toggleBtn.setAttribute('aria-pressed', String(on));
   if (!on) stopAll();
 }
@@ -830,6 +923,7 @@ async function playNext() {
     currentAudio.onerror = advance;
     await currentAudio.play();
   } catch (e) {
+    if (contextDead) { stopAll(); return; } // orphaned copy: go quiet
     console.warn('[YoMuse]', e);
     if (mySession === session) { prefetched = null; playNext(); }
   }
@@ -842,7 +936,7 @@ function attachButton(bubble, side) {
   btn.type = 'button';
   btn.className = 'yomuse-btn';
   btn.textContent = '🔊';
-  btn.title = chrome.i18n.getMessage(side === 'user' ? 'btnTitleUser' : 'btnTitleAgent') || 'YoMuse';
+  btn.title = i18nMsg(side === 'user' ? 'btnTitleUser' : 'btnTitleAgent') || 'YoMuse';
   // Sit just outside the bubble so the button never covers message text:
   // agent bubbles are left-aligned (button to their right), user bubbles
   // are right-aligned (button to their left).
@@ -945,6 +1039,7 @@ function scheduleScan() {
 }
 
 const observer = new MutationObserver((mutations) => {
+  if (!extAlive()) return;
   for (const m of mutations) {
     if (m.type === 'attributes' && m.attributeName === 'data-hatch-markdown-streaming') {
       const bubble = m.target.closest?.('.hatch-chat-groupable-bubble');
@@ -974,7 +1069,8 @@ observer.observe(document.body, {
 // Streaming text growth is mostly characterData, which the observer
 // above does not watch; poll the (at most one) streaming bubble and
 // feed its newly closed sentences to the playback queue.
-setInterval(() => {
+every(() => {
+  if (!extAlive()) return;
   document.querySelectorAll('[data-hatch-markdown-streaming="true"]')
     .forEach((el) => {
       const bubble = el.closest('.hatch-chat-groupable-bubble');
@@ -983,6 +1079,7 @@ setInterval(() => {
 }, 400);
 
 chrome.runtime.onMessage.addListener((msg) => {
+  if (!extAlive()) return;
   if (msg?.type === 'speakText' && msg.text) enqueue(splitSentences(msg.text), msg.side);
   if (msg?.type === 'stop') stopAll();
 });
@@ -1052,9 +1149,10 @@ function analyzeBubbleEmotion(bubble) {
   }
 }
 fetchEmotionDictionary();
-setInterval(fetchEmotionDictionary, 300000);
+every(fetchEmotionDictionary, 300000);
 
 function pushAvatarState() {
+  if (!extAlive()) return;
   if (settings.avatarSync === false) return;
   if (isLinesSyncChat()) return; // sync-only chat never drives the avatar
   const st = avatarStateNow();
@@ -1086,15 +1184,16 @@ function pushAvatarState() {
     }).catch(() => {});
   } catch (e) { /* avatar server down: ignore */ }
 }
-setInterval(pushAvatarState, 200);
+every(pushAvatarState, 200);
 // React to streaming start/stop immediately instead of waiting for
 // the next poll tick.
 let avatarPushQueued = false;
-new MutationObserver(() => {
+const avatarObserver = new MutationObserver(() => {
   if (avatarPushQueued) return;
   avatarPushQueued = true;
   setTimeout(() => { avatarPushQueued = false; pushAvatarState(); }, 50);
-}).observe(document.documentElement, {
+});
+avatarObserver.observe(document.documentElement, {
   subtree: true, childList: true,
   attributes: true, attributeFilter: ['data-hatch-markdown-streaming'],
 });
