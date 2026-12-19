@@ -65,6 +65,273 @@ FREQUENCY_PRESETS = {
 SIZE_SCALES = {"xsmall": 0.65, "small": 0.8, "medium": 1.0,
                "large": 1.25, "xlarge": 1.5}
 
+# ------------------------------------------------------- colour themes
+# Independent named themes (1.10).  A theme is pure data: a colour
+# palette over the roles the UI actually paints with, plus the
+# dark/light "scheme" used where only two variants exist (combo
+# arrow icons, the avatar-name gradient defaults).  "dark" and
+# "light" reproduce the pre-theme palettes exactly, so an existing
+# dark/light setting maps onto the same-named preset unchanged.
+# "system" is not a theme: it resolves to dark or light by the OS.
+THEME_ROLES = ("bg", "surface", "surface2", "hover", "border", "text",
+               "muted", "accent", "accent2", "card", "pill",
+               "stage1", "stage2", "stage3", "face_bg")
+
+THEMES = {
+    "dark": {
+        "scheme": "dark",
+        "colors": {
+            "bg": "#101218", "surface": "#1a1d27", "surface2": "#232733",
+            "hover": "#2c3247", "border": "#343a4d", "text": "#e8eaf0",
+            "muted": "#8b94b3", "accent": "#7a6ff0", "accent2": "#4fd8e8",
+            "card": "rgba(16,22,42,215)", "pill": "rgba(13,18,34,215)",
+            "stage1": "#0a0f20", "stage2": "#070a14", "stage3": "#0b0a1a",
+            "face_bg": "#05070f",
+        },
+    },
+    "light": {
+        "scheme": "light",
+        "colors": {
+            "bg": "#f4f6fb", "surface": "#ffffff", "surface2": "#e8edf7",
+            "hover": "#dbe4f5", "border": "#c3cede", "text": "#1c2333",
+            "muted": "#5d6a82", "accent": "#6558d3", "accent2": "#087f96",
+            "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
+            "stage1": "#eef3ff", "stage2": "#f7f9ff", "stage3": "#f3efff",
+            "face_bg": "#eef1f8",
+        },
+    },
+    "neon": {
+        "scheme": "dark",
+        "colors": {
+            "bg": "#05060a", "surface": "#0b0e18", "surface2": "#131a33",
+            "hover": "#1d2a52", "border": "#2c3d73", "text": "#eaf6ff",
+            "muted": "#7d8db0", "accent": "#ff2ea6", "accent2": "#00e5ff",
+            "card": "rgba(5,10,25,215)", "pill": "rgba(4,8,20,215)",
+            "stage1": "#030612", "stage2": "#05030f", "stage3": "#0d0218",
+            "face_bg": "#02030a",
+        },
+    },
+    "pastel": {
+        "scheme": "light",
+        "colors": {
+            "bg": "#fdf6f9", "surface": "#ffffff", "surface2": "#fdeef4",
+            "hover": "#fadcec", "border": "#eec9da", "text": "#43303e",
+            "muted": "#97798c", "accent": "#c2538f", "accent2": "#3f8ea6",
+            "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
+            "stage1": "#fdeef6", "stage2": "#fdfaff", "stage3": "#eef7fb",
+            "face_bg": "#fdf1f6",
+        },
+    },
+    "sunset": {
+        "scheme": "dark",
+        "colors": {
+            "bg": "#1d1216", "surface": "#2a1a20", "surface2": "#38232b",
+            "hover": "#4a2e38", "border": "#5c3d47", "text": "#fdeede",
+            "muted": "#c49a8d", "accent": "#ff7e47", "accent2": "#ffb347",
+            "card": "rgba(30,16,20,215)", "pill": "rgba(26,13,17,215)",
+            "stage1": "#170b12", "stage2": "#120a10", "stage3": "#1f0d14",
+            "face_bg": "#0f0609",
+        },
+    },
+}
+THEME_NAMES = tuple(THEMES)
+
+
+def theme_definition(name):
+    """Palette dict for a theme name, or None when unknown."""
+    theme = THEMES.get(name)
+    return dict(theme["colors"]) if theme else None
+
+
+def theme_scheme(name):
+    """\"dark\"/\"light\" scheme of a theme name (dark when unknown)."""
+    theme = THEMES.get(name)
+    return theme["scheme"] if theme else "dark"
+
+
+# ------------------------------------------------------- custom fonts
+# Per-target font overrides (1.10).  The targets are the appearance
+# size targets; "logo" is the avatar name (rendered with a gradient,
+# so it takes gradient colours instead of a single text colour).
+# An entry is a dict with any of: family (str), size (points, float),
+# bold / italic (bool), color ("#rrggbb"; non-logo targets),
+# gradient_start / gradient_end ("#rrggbb"; logo only).  Anything
+# unset falls back to the size-scale sizing and theme colours, so
+# the out-of-box appearance is unchanged.
+FONT_TARGETS = ("logo", "clock", "weather", "message", "emotion_buttons")
+
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def _clean_hex_color(value):
+    return value.lower() if isinstance(value, str) \
+        and _HEX_COLOR_RE.match(value) else None
+
+
+def normalize_font_entry(entry):
+    """Clean one custom-font entry; None when nothing usable remains."""
+    if not isinstance(entry, dict):
+        return None
+    clean = {}
+    family = entry.get("family")
+    if isinstance(family, str) and family.strip():
+        clean["family"] = family.strip()
+    size = entry.get("size")
+    if isinstance(size, (int, float)) and not isinstance(size, bool) \
+            and 4 <= float(size) <= 200:
+        clean["size"] = float(size)
+    for flag in ("bold", "italic"):
+        if isinstance(entry.get(flag), bool):
+            clean[flag] = entry[flag]
+    color = _clean_hex_color(entry.get("color"))
+    if color:
+        clean["color"] = color
+    for key in ("gradient_start", "gradient_end"):
+        color = _clean_hex_color(entry.get(key))
+        if color:
+            clean[key] = color
+    return clean or None
+
+
+def custom_font(cfg, target):
+    """The normalized custom-font entry for a target, or None."""
+    fonts = (cfg or {}).get("appearance", {}).get("fonts", {})
+    if not isinstance(fonts, dict):
+        return None
+    return normalize_font_entry(fonts.get(target))
+
+
+def font_size_px(entry, base_px, scale=1.0):
+    """Effective pixel size for a target.
+
+    A custom point size wins (converted at 96 dpi, the Qt stylesheet
+    convention); otherwise the size-scale result is used, so the
+    fallback matches the pre-font behaviour exactly."""
+    if entry and entry.get("size"):
+        return max(6, round(entry["size"] * 96.0 / 72.0))
+    return round(base_px * scale)
+
+
+def font_text_color(entry, fallback):
+    """Custom text colour when set, else the theme fallback."""
+    if entry and entry.get("color"):
+        return entry["color"]
+    return fallback
+
+
+def _hex_to_rgb(value):
+    return tuple(int(value[i:i + 2], 16) for i in (1, 3, 5))
+
+
+# Avatar-name gradient defaults per scheme (three stops, start/mid/end).
+LOGO_GRADIENT_DEFAULTS = {
+    "dark": [(242, 167, 216), (201, 184, 255), (79, 216, 232)],
+    "light": [(214, 90, 170), (101, 88, 211), (8, 127, 150)],
+}
+
+
+def logo_gradient_stops(cfg, scheme):
+    """Three (r, g, b) stops for the avatar-name gradient.
+
+    Custom gradient_start/gradient_end (logo font entry) replace the
+    ends, with the middle stop blended from them; unset colours keep
+    the scheme defaults, so the stock look is unchanged."""
+    stops = [tuple(rgb) for rgb in
+             LOGO_GRADIENT_DEFAULTS.get(scheme, LOGO_GRADIENT_DEFAULTS["dark"])]
+    entry = custom_font(cfg, "logo")
+    if entry:
+        if entry.get("gradient_start"):
+            stops[0] = _hex_to_rgb(entry["gradient_start"])
+        if entry.get("gradient_end"):
+            stops[2] = _hex_to_rgb(entry["gradient_end"])
+        if entry.get("gradient_start") or entry.get("gradient_end"):
+            stops[1] = tuple(round((stops[0][k] + stops[2][k]) / 2)
+                             for k in range(3))
+    return stops
+
+
+# ------------------------------------------------- OS boot auto-start
+# Windows logon auto-start via the per-user Run key (HKCU, no admin).
+AUTOSTART_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+AUTOSTART_VALUE_NAME = "YoMuse"
+
+
+def autostart_command(executable, script_path=None, frozen=False):
+    """The command line stored in the Run key for this app.
+
+    Packaged (frozen): the exe itself.  From source: the interpreter
+    plus the app.py path, both quoted."""
+    if frozen or not script_path:
+        return f'"{executable}"'
+    return f'"{executable}" "{script_path}"'
+
+
+def _autostart_exe_token(value):
+    """First command token of a Run value, normalized for comparison."""
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if value.startswith('"'):
+        end = value.find('"', 1)
+        token = value[1:end] if end > 0 else value.strip('"')
+    else:
+        token = value.split(" ", 1)[0]
+    return token.replace("/", "\\").lower()
+
+
+def autostart_entry_matches(value, command):
+    """True when a stored Run value launches the same executable as
+    ``command`` (i.e. the entry points at this app)."""
+    return bool(value) and \
+        _autostart_exe_token(value) == _autostart_exe_token(command)
+
+
+def autostart_is_on(read_value, command):
+    """Interpret a read Run value: ON iff it exists and is ours."""
+    return autostart_entry_matches(read_value, command)
+
+
+def _default_registry():
+    import winreg  # Windows only; callers guard the platform
+    return winreg
+
+
+def autostart_read(registry=None):
+    """Current YoMuse Run value, or None (missing / not Windows)."""
+    if sys.platform != "win32":
+        return None
+    reg = registry or _default_registry()
+    try:
+        with reg.OpenKey(reg.HKEY_CURRENT_USER, AUTOSTART_RUN_KEY) as key:
+            value, _kind = reg.QueryValueEx(key, AUTOSTART_VALUE_NAME)
+            return value
+    except OSError:
+        return None
+
+
+def autostart_write(command, registry=None):
+    """Write the YoMuse Run value.  No-op off Windows."""
+    if sys.platform != "win32":
+        return False
+    reg = registry or _default_registry()
+    with reg.CreateKey(reg.HKEY_CURRENT_USER, AUTOSTART_RUN_KEY) as key:
+        reg.SetValueEx(key, AUTOSTART_VALUE_NAME, 0, reg.REG_SZ, command)
+    return True
+
+
+def autostart_remove(registry=None):
+    """Remove the YoMuse Run value if present.  No-op off Windows."""
+    if sys.platform != "win32":
+        return False
+    reg = registry or _default_registry()
+    try:
+        with reg.OpenKey(reg.HKEY_CURRENT_USER, AUTOSTART_RUN_KEY,
+                         0, reg.KEY_SET_VALUE) as key:
+            reg.DeleteValue(key, AUTOSTART_VALUE_NAME)
+    except OSError:
+        return False
+    return True
+
 DEFAULT_CONFIG = {
     "avatar_name": "",
     "window_title": "",
@@ -103,6 +370,7 @@ DEFAULT_CONFIG = {
         "sizes": {"logo": "medium", "clock": "medium",
                   "weather": "medium", "message": "medium",
                   "emotion_buttons": "medium"},
+        "fonts": {},               # target -> custom font entry (FONT_TARGETS)
     },
     "close_to_tray": True,
     "autostart_os": False,
@@ -254,7 +522,10 @@ def load_config(path=None):
     transition.pop("effect", None)
 
     appearance = cfg.setdefault("appearance", {})
-    if appearance.get("theme") not in ("dark", "light", "system"):
+    # Theme (1.10): named presets plus "system".  The old dark/light
+    # values are preset names now, so existing settings carry over
+    # with no appearance change.
+    if appearance.get("theme") not in THEME_NAMES + ("system",):
         appearance["theme"] = "system"
     show = appearance.setdefault("show", {})
     for key in DEFAULT_CONFIG["appearance"]["show"]:
@@ -263,6 +534,14 @@ def load_config(path=None):
     for key in DEFAULT_CONFIG["appearance"]["sizes"]:
         if sizes.get(key) not in SIZE_SCALES:
             sizes[key] = "medium"
+    raw_fonts = appearance.get("fonts")
+    fonts = {}
+    if isinstance(raw_fonts, dict):
+        for target in FONT_TARGETS:
+            entry = normalize_font_entry(raw_fonts.get(target))
+            if entry:
+                fonts[target] = entry
+    appearance["fonts"] = fonts
 
     # Voice: old flat schema described the Muse side only. The user
     # side starts from the same engine so manual reading works too.
@@ -1772,6 +2051,16 @@ def ensure_image_folders(extra_enabled=False):
                 + (EXTRA_EMOTIONS if extra_enabled else []))
     for emotion in emotions:
         image_dir(emotion).mkdir(parents=True, exist_ok=True)
+
+
+def image_slot_list(cfg):
+    """Ordered image slots for the settings image tab: the standard
+    face, the state slots (thinking/speaking), then every emotion in
+    scope (Extra included only when enabled)."""
+    emotions = EMOTIONS + (EXTRA_EMOTIONS if (cfg or {}).get(
+        "extra_enabled") else [])
+    return (["neutral"] + list(STATE_IMAGE_STATES)
+            + [e for e in emotions if e != "neutral"])
 
 
 STATE_IMAGE_FORMS = ("auto", "still", "animation")

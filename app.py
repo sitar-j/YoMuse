@@ -24,11 +24,11 @@ from pathlib import Path
 
 from PySide6.QtCore import (QLocale, Qt, QStandardPaths, QTimer, Signal,
                             QObject, QLockFile)
-from PySide6.QtGui import (QAction, QColor, QIcon, QLinearGradient,
+from PySide6.QtGui import (QAction, QColor, QFont, QIcon, QLinearGradient,
                            QPainter, QPixmap, QRadialGradient)
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
-    QDoubleSpinBox, QFileDialog, QFormLayout,
+    QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
+    QDoubleSpinBox, QFileDialog, QFontDialog, QFormLayout,
     QFrame, QGraphicsDropShadowEffect, QGridLayout, QHeaderView, QGroupBox, QHBoxLayout,
     QInputDialog, QLabel, QLayout,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
@@ -102,8 +102,12 @@ def scroll_wrap(widget):
 
 
 def resolved_theme(cfg):
+    """The active theme preset name (core.THEMES key).
+
+    A stored preset wins; "system" resolves to the dark/light preset
+    by the OS colour scheme, as before themes existed."""
     theme = cfg.get("appearance", {}).get("theme", "system")
-    if theme in ("dark", "light"):
+    if theme in core.THEMES:
         return theme
     app = QApplication.instance()
     if app is not None:
@@ -121,24 +125,15 @@ def resolved_theme(cfg):
     return "dark"
 
 
+def theme_scheme(cfg):
+    """The dark/light scheme of the active theme (for the places
+    that only have two variants: indicator arrows, gradient
+    defaults)."""
+    return core.theme_scheme(resolved_theme(cfg))
+
+
 def theme_palette(cfg):
-    if resolved_theme(cfg) == "light":
-        return {
-            "bg": "#f4f6fb", "surface": "#ffffff", "surface2": "#e8edf7",
-            "hover": "#dbe4f5", "border": "#c3cede", "text": "#1c2333",
-            "muted": "#5d6a82", "accent": "#6558d3", "accent2": "#087f96",
-            "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
-            "stage1": "#eef3ff", "stage2": "#f7f9ff", "stage3": "#f3efff",
-            "face_bg": "#eef1f8",
-        }
-    return {
-        "bg": "#101218", "surface": "#1a1d27", "surface2": "#232733",
-        "hover": "#2c3247", "border": "#343a4d", "text": "#e8eaf0",
-        "muted": "#8b94b3", "accent": "#7a6ff0", "accent2": "#4fd8e8",
-        "card": "rgba(16,22,42,215)", "pill": "rgba(13,18,34,215)",
-        "stage1": "#0a0f20", "stage2": "#070a14", "stage3": "#0b0a1a",
-        "face_bg": "#05070f",
-    }
+    return core.theme_definition(resolved_theme(cfg))
 
 
 def ensure_indicator_icons():
@@ -196,7 +191,7 @@ def app_stylesheet(cfg):
     c = theme_palette(cfg)
     check_icon = (HERE / "indicator-check.png").as_posix()
     dot_icon = (HERE / "indicator-dot.png").as_posix()
-    _theme = resolved_theme(cfg)
+    _theme = theme_scheme(cfg)
     arrow_down = (HERE / f"indicator-arrow-down-{_theme}.png").as_posix()
     arrow_up = (HERE / f"indicator-arrow-up-{_theme}.png").as_posix()
     return f"""
@@ -1163,6 +1158,9 @@ class SettingsDialog(QDialog):
         group_tips = [
             (getattr(self, "theme_radios", {}),
              {"dark": "暗い背景のテーマ", "light": "明るい背景のテーマ",
+              "neon": "黒背景にシアンとマゼンタのネオンテーマ",
+              "pastel": "淡い色合いの明るいテーマ",
+              "sunset": "暖色系の夕焼けテーマ",
               "system": "OSのテーマ設定に合わせます"}),
             (getattr(self, "motion_radios", {}),
              {"breathing": "ゆっくり拡大縮小する呼吸のような動き",
@@ -1386,6 +1384,18 @@ class SettingsDialog(QDialog):
         self.close_tray = QCheckBox(tr("閉じるボタンでトレイに隠す"))
         self.close_tray.setChecked(self.cfg.get("close_to_tray", True))
         gadget_checks.addWidget(self.close_tray)
+        gadget_checks.addSpacing(18)
+        self.autostart_os = QCheckBox(tr("Windows起動時にYoMuseを起動"))
+        self.autostart_os.setChecked(self._autostart_initial_state())
+        if sys.platform != "win32":
+            self.autostart_os.setEnabled(False)
+            self.autostart_os.setToolTip(
+                tr("Windowsでのみ利用できます"))
+        else:
+            self.autostart_os.setToolTip(tr(
+                "Windowsのログオン時にYoMuseを自動で起動します"
+                "（ユーザーのRunキーに登録）"))
+        gadget_checks.addWidget(self.autostart_os)
         gadget_checks.addStretch(1)
         gadget_layout.addLayout(gadget_checks)
         layout.addWidget(gadget)
@@ -1460,6 +1470,39 @@ class SettingsDialog(QDialog):
         layout.addWidget(profile_group)
         layout.addStretch(1)
         return scroll_wrap(w)
+
+    # -- OS boot auto-start (Windows Run key, HKCU)
+    def _autostart_command(self):
+        if getattr(sys, "frozen", False):
+            return core.autostart_command(sys.executable, frozen=True)
+        return core.autostart_command(sys.executable, str(HERE / "app.py"))
+
+    def _autostart_initial_state(self):
+        """The checkbox mirrors the registry, not just the config:
+        ON iff the Run entry exists and points at this app."""
+        if sys.platform == "win32":
+            return core.autostart_is_on(core.autostart_read(),
+                                        self._autostart_command())
+        return bool(self.cfg.get("autostart_os", False))
+
+    def _apply_autostart_setting(self):
+        check = getattr(self, "autostart_os", None)
+        if check is None:
+            return
+        enabled = check.isChecked()
+        self.cfg["autostart_os"] = enabled
+        if sys.platform != "win32":
+            return
+        try:
+            if enabled:
+                # Writing on toggle-on also repairs a stale path.
+                core.autostart_write(self._autostart_command())
+            else:
+                core.autostart_remove()
+        except OSError as e:
+            QMessageBox.warning(
+                self, tr("自動起動"),
+                tr("自動起動の設定に失敗しました: {error}", error=e))
 
     def _select_ken_burns(self, *_args):
         radio = getattr(self, "motion_radios", {}).get("ken_burns")
@@ -1778,6 +1821,8 @@ class SettingsDialog(QDialog):
         self.theme_radios = {}
         theme_buttons = QButtonGroup(self)
         for value, label in [("dark", tr("ダーク")), ("light", tr("ライト")),
+                             ("neon", tr("ネオン")), ("pastel", tr("パステル")),
+                             ("sunset", tr("夕焼け")),
                              ("system", tr("システム設定"))]:
             radio = QRadioButton(tr(label))
             radio.setChecked(appearance.get("theme", "system") == value)
@@ -1816,31 +1861,144 @@ class SettingsDialog(QDialog):
             items_grid.addWidget(check, i // 4, i % 4)
         layout.addWidget(items)
 
-        sizes = make_group(tr("大きさ"))
-        sizes_grid = QGridLayout(sizes)
-        self.appearance_sizes = {}
-        size_values = appearance.get("sizes", {})
-        for i, (key, label) in enumerate([
-                ("logo", tr("ロゴ")), ("clock", tr("時計")),
+        # Font / text colour per target (1.10): the old size
+        # selectors became a フォント button (QFontDialog) plus a
+        # colour button (QColorDialog).  The avatar name (logo)
+        # takes gradient start/end colours instead of one colour.
+        # Unset targets keep the size-scale sizing and theme colours.
+        fonts_group = make_group(tr("フォントと文字色"))
+        fonts_grid = QGridLayout(fonts_group)
+        self.appearance_fonts = {}
+        stored_fonts = appearance.get("fonts", {})
+        if isinstance(stored_fonts, dict):
+            for target in core.FONT_TARGETS:
+                entry = core.normalize_font_entry(stored_fonts.get(target))
+                if entry:
+                    self.appearance_fonts[target] = entry
+        self.font_status = {}
+        for row, (key, label) in enumerate([
+                ("logo", tr("アバター名")), ("clock", tr("時計")),
                 ("weather", tr("天気")), ("message", tr("ひとこと")),
                 ("emotion_buttons", tr("感情ボタン"))]):
-            combo = QComboBox()
-            for value, size_label in [("xsmall", tr("最小")),
-                                      ("small", tr("小")),
-                                      ("medium", tr("中")),
-                                      ("large", tr("大")),
-                                      ("xlarge", tr("最大"))]:
-                combo.addItem(tr(size_label), value)
-            idx = combo.findData(size_values.get(key, "medium"))
-            combo.setCurrentIndex(max(0, idx))
-            self.appearance_sizes[key] = combo
-            row = i // 2
-            col = (i % 2) * 2
-            sizes_grid.addWidget(QLabel(tr(label)), row, col)
-            sizes_grid.addWidget(combo, row, col + 1)
-        layout.addWidget(sizes)
+            fonts_grid.addWidget(QLabel(tr(label)), row, 0)
+            status = QLabel("")
+            self.font_status[key] = status
+            fonts_grid.addWidget(status, row, 1)
+            font_btn = QPushButton(tr("フォント"))
+            font_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+            font_btn.setToolTip(tr("フォント（種類・大きさ・太字・斜体）を選ぶ"))
+            font_btn.clicked.connect(
+                lambda _=False, k=key: self._pick_font(k))
+            fonts_grid.addWidget(font_btn, row, 2)
+            if key == "logo":
+                start_btn = QPushButton(tr("開始色"))
+                start_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+                start_btn.setToolTip(tr("アバター名グラデーションの開始色"))
+                start_btn.clicked.connect(
+                    lambda _=False: self._pick_gradient_color(
+                        "gradient_start"))
+                fonts_grid.addWidget(start_btn, row, 3)
+                end_btn = QPushButton(tr("終了色"))
+                end_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+                end_btn.setToolTip(tr("アバター名グラデーションの終了色"))
+                end_btn.clicked.connect(
+                    lambda _=False: self._pick_gradient_color("gradient_end"))
+                fonts_grid.addWidget(end_btn, row, 4)
+            else:
+                color_btn = QPushButton(tr("文字色"))
+                color_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+                color_btn.setToolTip(tr("文字の色を選ぶ"))
+                color_btn.clicked.connect(
+                    lambda _=False, k=key: self._pick_text_color(k))
+                fonts_grid.addWidget(color_btn, row, 3)
+            reset_btn = QPushButton(tr("リセット"))
+            reset_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+            reset_btn.setToolTip(tr("この項目のフォント・色を既定に戻す"))
+            reset_btn.clicked.connect(
+                lambda _=False, k=key: self._reset_font(k))
+            fonts_grid.addWidget(reset_btn, row, 5)
+            self._refresh_font_status(key)
+        layout.addWidget(fonts_group)
         layout.addStretch(1)
         return scroll_wrap(w)
+
+    # -- custom fonts (design tab)
+    def _refresh_font_status(self, key):
+        label = getattr(self, "font_status", {}).get(key)
+        if label is None:
+            return
+        entry = self.appearance_fonts.get(key)
+        if not entry:
+            label.setText(tr("既定"))
+            return
+        bits = []
+        if entry.get("family"):
+            bits.append(entry["family"])
+        if entry.get("size"):
+            bits.append(f"{entry['size']:g}pt")
+        if entry.get("bold"):
+            bits.append(tr("太字"))
+        if entry.get("italic"):
+            bits.append(tr("斜体"))
+        if key == "logo":
+            if entry.get("gradient_start"):
+                bits.append(tr("開始色") + " " + entry["gradient_start"])
+            if entry.get("gradient_end"):
+                bits.append(tr("終了色") + " " + entry["gradient_end"])
+        elif entry.get("color"):
+            bits.append(entry["color"])
+        label.setText(" / ".join(bits) or tr("既定"))
+
+    def _pick_font(self, key):
+        entry = dict(self.appearance_fonts.get(key, {}))
+        initial = QFont()
+        if entry.get("family"):
+            initial.setFamily(entry["family"])
+        if entry.get("size"):
+            initial.setPointSizeF(entry["size"])
+        initial.setBold(bool(entry.get("bold")))
+        initial.setItalic(bool(entry.get("italic")))
+        font, ok = QFontDialog.getFont(initial, self, tr("フォントを選択"))
+        if not ok:
+            return
+        entry["family"] = font.family()
+        if font.pointSizeF() > 0:
+            entry["size"] = float(font.pointSizeF())
+        entry["bold"] = font.bold()
+        entry["italic"] = font.italic()
+        self.appearance_fonts[key] = entry
+        self._refresh_font_status(key)
+
+    def _pick_text_color(self, key):
+        entry = dict(self.appearance_fonts.get(key, {}))
+        current = QColor(entry.get("color")
+                         or theme_palette(self.cfg)["text"])
+        color = QColorDialog.getColor(current, self, tr("文字色を選択"))
+        if not color.isValid():
+            return
+        entry["color"] = color.name()
+        self.appearance_fonts[key] = entry
+        self._refresh_font_status(key)
+
+    def _pick_gradient_color(self, which):
+        entry = dict(self.appearance_fonts.get("logo", {}))
+        defaults = core.LOGO_GRADIENT_DEFAULTS[theme_scheme(self.cfg)]
+        rgb = defaults[0] if which == "gradient_start" else defaults[2]
+        current = QColor(entry.get(which)
+                         or "#%02x%02x%02x" % rgb)
+        color = QColorDialog.getColor(
+            current, self,
+            tr("グラデーションの開始色") if which == "gradient_start"
+            else tr("グラデーションの終了色"))
+        if not color.isValid():
+            return
+        entry[which] = color.name()
+        self.appearance_fonts["logo"] = entry
+        self._refresh_font_status("logo")
+
+    def _reset_font(self, key):
+        self.appearance_fonts.pop(key, None)
+        self._refresh_font_status(key)
 
     # -- voice (per side; synced with the YoMuse extension)
     def _voice_tab(self):
@@ -2277,20 +2435,71 @@ class SettingsDialog(QDialog):
         self.extra.toggled.connect(self._toggle_extra)
         layout.addWidget(self.extra)
         layout.addWidget(QLabel(
-            tr("感情ごとの画像。image\\感情名\\ フォルダに置くか、"
-            "各行の「編集」から追加できます（未登録なら通常で代用）。")))
-        layout.addWidget(QLabel(tr(
-            "思考中画像は任意です。登録すると、思考中だけその画像を表示します。")))
-        layout.addWidget(QLabel(tr(
-            "会話中画像は任意です。登録すると、読み上げ中だけその画像を表示します。"
-            "表示方法は自動が既定で、静止画にはエフェクト、アニメーション"
-            "（GIF/WebP）はそのまま再生になります。")))
-        self.image_rows_host = QWidget()
-        self.image_rows = QVBoxLayout(self.image_rows_host)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(self.image_rows_host)
-        layout.addWidget(scroll, 1)
+            tr("感情ごとの画像。チップを選ぶと、下でその画像を編集できます。"
+            "image\\感情名\\ フォルダに置くか、「編集」から追加できます"
+            "（未登録なら通常で代用）。")))
+        # Slot chips: every slot (standard face, state slots, then
+        # emotions incl. Extra when enabled), several per row.
+        self._image_slot = "neutral"
+        self.image_chips = {}
+        self.chips_host = QWidget()
+        self.chips_grid = QGridLayout(self.chips_host)
+        self.chips_grid.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.chips_host)
+        # Editor for the selected slot.
+        editor = make_group(tr("選択中の画像"))
+        editor_layout = QVBoxLayout(editor)
+        head = QHBoxLayout()
+        self.img_enable = QCheckBox()
+        self.img_enable.setToolTip(tr("この感情を有効にする"))
+        self.img_enable.toggled.connect(
+            lambda checked: self._toggle_emotion_enabled(
+                self._image_slot, checked)
+            if self._image_slot not in core.STATE_IMAGE_STATES
+            and self._image_slot != "neutral" else None)
+        head.addWidget(self.img_enable)
+        self.img_title = QLabel("")
+        head.addWidget(self.img_title)
+        self.img_count = QLabel("")
+        head.addWidget(self.img_count)
+        head.addStretch(1)
+        editor_layout.addLayout(head)
+        self.img_form_row = QWidget()
+        form_row = QHBoxLayout(self.img_form_row)
+        form_row.setContentsMargins(0, 0, 0, 0)
+        form_row.addWidget(QLabel(tr("表示方法")))
+        self.img_form = QComboBox()
+        self.img_form.addItem(tr("自動"), "auto")
+        self.img_form.addItem(tr("静止画用効果"), "still")
+        self.img_form.addItem(tr("アニメーション用効果"), "animation")
+        self.img_form.setToolTip(tr(
+            "自動: 画像ごとに判定します（静止画にはエフェクト、"
+            "アニメーションはそのまま再生）。"))
+        self.img_form.currentIndexChanged.connect(
+            lambda _idx=0: self._set_state_image_form(
+                self._image_slot, self.img_form.currentData())
+            if self._image_slot in core.STATE_IMAGE_STATES else None)
+        form_row.addWidget(self.img_form)
+        form_row.addStretch(1)
+        editor_layout.addWidget(self.img_form_row)
+        self.img_thumbs = QHBoxLayout()
+        editor_layout.addLayout(self.img_thumbs)
+        btn_row = QHBoxLayout()
+        self.img_edit_btn = QPushButton(tr("編集"))
+        self.img_edit_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.img_edit_btn.clicked.connect(
+            lambda: self._edit_images(self._image_slot))
+        btn_row.addWidget(self.img_edit_btn)
+        self.img_gen_btn = QPushButton(tr("ルーシーに生成依頼"))
+        self.img_gen_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.img_gen_btn.setToolTip(tr(
+            "この表情・状態の画像をMuseに作ってもらうための"
+            "依頼文を表示します"))
+        self.img_gen_btn.clicked.connect(self._generation_request)
+        btn_row.addWidget(self.img_gen_btn)
+        btn_row.addStretch(1)
+        editor_layout.addLayout(btn_row)
+        layout.addWidget(editor)
         self._refresh_images()
         pack_row = QHBoxLayout()
         pack = QPushButton(tr("アバターパックをまとめて取り込む"))
@@ -2320,7 +2529,7 @@ class SettingsDialog(QDialog):
         row2.addWidget(reg); row2.addWidget(delbtn)
         row2.addStretch(1)
         layout.addLayout(row2)
-        return w
+        return scroll_wrap(w)
 
     def _toggle_extra(self, checked):
         self.cfg["extra_enabled"] = checked
@@ -2336,69 +2545,104 @@ class SettingsDialog(QDialog):
                                 if self.cfg.get("extra_enabled") else [])
 
     def _refresh_images(self):
-        while self.image_rows.count():
-            item = self.image_rows.takeAt(0)
+        """Rebuild the slot chips and the selected slot's editor."""
+        slots = core.image_slot_list(self.cfg)
+        if self._image_slot not in slots:
+            self._image_slot = "neutral"
+        while self.chips_grid.count():
+            item = self.chips_grid.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
-            elif item.layout():
-                while item.layout().count():
-                    sub = item.layout().takeAt(0)
-                    if sub.widget():
-                        sub.widget().deleteLater()
-        emotions = self._emotions()
-        ordered = (["neutral"] + core.STATE_IMAGE_STATES
-                   + [e for e in emotions if e != "neutral"])
-        for emotion in ordered:
-            row = QHBoxLayout()
-            paths = core.emotion_image_paths(self.cfg, emotion)
-            if emotion != "neutral" and \
-                    emotion not in core.STATE_IMAGE_STATES:
-                enable = QCheckBox()
-                enable.setChecked(
-                    self.cfg.get("emotion_enabled", {}).get(emotion, emotion in core.EMOTIONS))
-                enable.setToolTip(tr("この感情を有効にする"))
-                enable.toggled.connect(
-                    lambda checked, em=emotion:
-                    self._toggle_emotion_enabled(em, checked))
-                row.addWidget(enable)
-            label = QLabel(f"{image_slot_label(emotion)} ({emotion})")
-            label.setMinimumWidth(150)
-            row.addWidget(label)
-            for path in paths[:4]:
-                thumb = QLabel()
-                pix = QPixmap(path)
-                if not pix.isNull():
-                    thumb.setPixmap(pix.scaled(40, 40, Qt.KeepAspectRatio,
-                                               Qt.SmoothTransformation))
-                row.addWidget(thumb)
-            if paths:
-                count = QLabel(tr("{count}枚", count=len(paths)))
-            elif emotion in core.STATE_IMAGE_STATES:
-                count = QLabel(tr("未登録（現在の顔で代用）"))
-            else:
-                count = QLabel(tr("未登録（通常で代用）"))
-            row.addWidget(count)
-            if emotion in core.STATE_IMAGE_STATES:
-                form = QComboBox()
-                form.addItem(tr("自動"), "auto")
-                form.addItem(tr("静止画用効果"), "still")
-                form.addItem(tr("アニメーション用効果"), "animation")
-                form.setCurrentIndex(max(0, form.findData(
-                    core.state_image_form(self.cfg, emotion))))
-                form.setToolTip(tr(
-                    "自動: 画像ごとに判定します（静止画にはエフェクト、"
-                    "アニメーションはそのまま再生）。"))
-                form.currentIndexChanged.connect(
-                    lambda _idx=0, f=form, em=emotion:
-                    self._set_state_image_form(em, f.currentData()))
-                row.addWidget(form)
-            row.addStretch(1)
-            edit = QPushButton(tr("編集"))
-            edit.clicked.connect(
-                lambda _=False, em=emotion: self._edit_images(em))
-            row.addWidget(edit)
-            self.image_rows.addLayout(row)
-        self.image_rows.addStretch(1)
+        self.image_chips = {}
+        per_row = 6
+        for i, slot in enumerate(slots):
+            chip = QPushButton(image_slot_label(slot))
+            chip.setCheckable(True)
+            chip.setChecked(slot == self._image_slot)
+            chip.clicked.connect(
+                lambda _=False, s=slot: self._select_image_slot(s))
+            self.image_chips[slot] = chip
+            self.chips_grid.addWidget(chip, i // per_row, i % per_row)
+        self._refresh_image_editor()
+
+    def _select_image_slot(self, slot):
+        self._image_slot = slot
+        for name, chip in self.image_chips.items():
+            chip.setChecked(name == slot)
+        self._refresh_image_editor()
+
+    def _refresh_image_editor(self):
+        slot = self._image_slot
+        paths = core.emotion_image_paths(self.cfg, slot)
+        self.img_title.setText(
+            f"{image_slot_label(slot)} ({slot})")
+        is_state = slot in core.STATE_IMAGE_STATES
+        # Enable checkbox: emotions only (not the standard face,
+        # not the state slots) — same semantics as the old rows.
+        self.img_enable.setVisible(not is_state and slot != "neutral")
+        self.img_enable.blockSignals(True)
+        self.img_enable.setChecked(
+            self.cfg.get("emotion_enabled", {}).get(
+                slot, slot in core.EMOTIONS))
+        self.img_enable.blockSignals(False)
+        # Display-form combo: state slots only.
+        self.img_form_row.setVisible(is_state)
+        if is_state:
+            self.img_form.blockSignals(True)
+            self.img_form.setCurrentIndex(max(0, self.img_form.findData(
+                core.state_image_form(self.cfg, slot))))
+            self.img_form.blockSignals(False)
+        if paths:
+            self.img_count.setText(tr("{count}枚", count=len(paths)))
+        elif is_state:
+            self.img_count.setText(tr("未登録（現在の顔で代用）"))
+        else:
+            self.img_count.setText(tr("未登録（通常で代用）"))
+        while self.img_thumbs.count():
+            item = self.img_thumbs.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        for path in paths[:4]:
+            thumb = QLabel()
+            pix = QPixmap(path)
+            if not pix.isNull():
+                thumb.setPixmap(pix.scaled(40, 40, Qt.KeepAspectRatio,
+                                           Qt.SmoothTransformation))
+            self.img_thumbs.addWidget(thumb)
+        self.img_thumbs.addStretch(1)
+
+    def _generation_request(self):
+        """Ready-to-paste prompt asking the user's Muse to
+        generate an image for the selected slot."""
+        slot = self._image_slot
+        name = self.cfg.get("avatar_name") or "YoMuse"
+        label = image_slot_label(slot)
+        if slot in core.STATE_IMAGE_STATES:
+            kind = tr("状態画像")
+        else:
+            kind = tr("表情画像")
+        lines = [
+            tr("YoMuse Homeのアバター「{name}」の{kind}を生成してください。",
+               name=name, kind=kind),
+            tr("対象: {label}（{slot}）", label=label, slot=slot),
+            tr("・正方形（1:1）の画像にしてください"),
+            tr("・今のアバターと同じキャラクター・画風で、"
+               "顔がよく分かる構図にしてください"),
+        ]
+        if slot == "speaking":
+            lines.append(tr(
+                "・会話中（読み上げ中）に表示する画像です。可能なら、"
+                "口元が動くアニメーションWebP（ループ）にしてください"))
+        elif slot == "thinking":
+            lines.append(tr("・考え中（推論中）に表示する画像です"))
+        lines.append(tr(
+            "・生成した画像はファイルに保存し、保存先のパスを教えてください"
+            "（YoMuse Homeの設定「感情と画像」から登録します）"))
+        dlg = PromptDialog(
+            tr("生成依頼"),
+            tr("コピーして、Museのチャットに貼り付けてください。"),
+            "\n".join(lines), self)
+        dlg.exec()
 
     def _toggle_emotion_enabled(self, emotion, checked):
         self.cfg.setdefault("emotion_enabled", {})[emotion] = checked
@@ -2756,9 +3000,14 @@ class SettingsDialog(QDialog):
             "theme": theme,
             "show": {key: check.isChecked()
                      for key, check in self.appearance_show.items()},
-            "sizes": {key: combo.currentData()
-                      for key, combo in self.appearance_sizes.items()},
+            # The size scales stay stored as the fallback behind
+            # any custom font; the selectors themselves are gone.
+            "sizes": dict(self.cfg.get("appearance", {}).get("sizes", {})),
+            "fonts": {key: dict(entry)
+                      for key, entry in self.appearance_fonts.items()
+                      if entry},
         }
+        self._apply_autostart_setting()
 
         def _coord(edit):
             try:
@@ -3802,6 +4051,39 @@ class AvatarWindow(QMainWindow):
         return core.SIZE_SCALES.get(
             self._appearance().get("sizes", {}).get(key, "medium"), 1.0)
 
+    # -- custom fonts (appearance.fonts): a set entry wins over the
+    # size scale / theme colour; unset keeps the stock appearance.
+    def _font_entry(self, key):
+        return core.custom_font(self.cfg, key)
+
+    def _font_px(self, key, base_px):
+        return core.font_size_px(self._font_entry(key), base_px,
+                                 self._size_scale(key))
+
+    def _font_color(self, key, fallback):
+        return core.font_text_color(self._font_entry(key), fallback)
+
+    def _font_css(self, key, base_px, fallback_color, weight=None):
+        """Stylesheet fragment for a text target: family/size/style
+        from the custom font when set, else the scale-based size;
+        colour from the custom font when set, else the fallback."""
+        entry = self._font_entry(key)
+        parts = [f"font-size:{self._font_px(key, base_px)}px"]
+        if entry:
+            if entry.get("family"):
+                parts.append(f"font-family:'{entry['family']}'")
+            if "bold" in entry:
+                parts.append(
+                    f"font-weight:{700 if entry['bold'] else 400}")
+            elif weight is not None:
+                parts.append(f"font-weight:{weight}")
+            if entry.get("italic"):
+                parts.append("font-style:italic")
+        elif weight is not None:
+            parts.append(f"font-weight:{weight}")
+        parts.append(f"color:{self._font_color(key, fallback_color)}")
+        return "; ".join(parts) + "; "
+
     # -- UI construction (matches the original avatar page design)
     def _build_ui(self):
         central = StageWidget(self.cfg)
@@ -3858,10 +4140,10 @@ class AvatarWindow(QMainWindow):
 
     def _logo_html(self):
         # Per-letter gradient pink -> violet -> cyan, like the web page.
+        # Custom gradient colours (appearance font for the logo target)
+        # replace the scheme defaults via core.logo_gradient_stops.
         name = self.cfg["avatar_name"] or "YoMuse"
-        stops = ([(214, 90, 170), (101, 88, 211), (8, 127, 150)]
-                 if resolved_theme(self.cfg) == "light" else
-                 [(242, 167, 216), (201, 184, 255), (79, 216, 232)])
+        stops = core.logo_gradient_stops(self.cfg, theme_scheme(self.cfg))
         spans = []
         for i, ch in enumerate(name):
             t = i / max(1, len(name) - 1)
@@ -3880,11 +4162,10 @@ class AvatarWindow(QMainWindow):
         layout = QVBoxLayout(panel)
         layout.setSpacing(18)
         layout.addStretch(1)
-        clock_size = round(64 * self._size_scale("clock"))
         self.clock_label = QLabel("--:--")
         self.clock_label.setStyleSheet(
-            f"font-size:{clock_size}px; font-weight:200; "
-            f"color:{palette['text']}; background:transparent;")
+            self._font_css("clock", 64, palette["text"], weight=200)
+            + "background:transparent;")
         self.clock_label.setVisible(self._show_item("clock"))
         layout.addWidget(self.clock_label)
         self.date_label = QLabel("")
@@ -3894,10 +4175,9 @@ class AvatarWindow(QMainWindow):
         self.date_label.setVisible(self._show_item("date"))
         layout.addWidget(self.date_label)
         self.weather_label = QLabel("")
-        weather_size = round(16 * self._size_scale("weather"))
         self.weather_label.setStyleSheet(
-            f"font-size:{weather_size}px; color:{palette['text']}; "
-            "letter-spacing:1px; background:transparent;")
+            self._font_css("weather", 16, palette["text"])
+            + "letter-spacing:1px; background:transparent;")
         self.weather_label.setVisible(self._show_item("weather"))
         layout.addWidget(self.weather_label)
 
@@ -3906,10 +4186,9 @@ class AvatarWindow(QMainWindow):
         logo_row = QHBoxLayout(logo_widget)
         logo_row.setContentsMargins(0, 0, 0, 0)
         self.name_label = QLabel(self._logo_html())
-        logo_size = round(72 * self._size_scale("logo"))
         self.name_label.setStyleSheet(
-            f"font-size:{logo_size}px; font-weight:700; "
-            "background:transparent;")
+            self._font_css("logo", 72, palette["text"], weight=700)
+            + "background:transparent;")
         role = QLabel(self.cfg.get("window_title") or "YoMuse<br>HOME")
         role.setStyleSheet(
             f"font-size:12px; color:{palette['muted']}; "
@@ -3932,12 +4211,19 @@ class AvatarWindow(QMainWindow):
             " background:transparent;")
         self.line_label = QLabel("")
         self.line_label.setWordWrap(True)
-        self.line_label.setMinimumHeight(
-            round(84 * self._size_scale("message")))
-        message_size = round(21 * self._size_scale("message"))
+        # The card's minimum height follows the effective message
+        # font size: exactly the old scale formula when no custom
+        # font size is set, proportional to it when one is.
+        _msg_entry = self._font_entry("message")
+        if _msg_entry and _msg_entry.get("size"):
+            self.line_label.setMinimumHeight(
+                round(84 * self._font_px("message", 21) / 21))
+        else:
+            self.line_label.setMinimumHeight(
+                round(84 * self._size_scale("message")))
         self.line_label.setStyleSheet(
-            f"font-size:{message_size}px; line-height:1.5; "
-            f"color:{palette['text']}; border:none; background:transparent;")
+            self._font_css("message", 21, palette["text"])
+            + "line-height:1.5; border:none; background:transparent;")
         hint = QLabel(tr("クリックで次のひとこと"))
         hint.setStyleSheet(
             f"font-size:11px; color:{palette['muted']}; border:none;"
@@ -4025,12 +4311,15 @@ class AvatarWindow(QMainWindow):
         outer = QVBoxLayout(bar)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(6)
-        font_size = round(13 * self._size_scale("emotion_buttons"))
+        font_size = self._font_px("emotion_buttons", 13)
+        btn_entry = self._font_entry("emotion_buttons")
+        family_css = (f" font-family:'{btn_entry['family']}';"
+                      if btn_entry and btn_entry.get("family") else "")
         pill_style = (
             f"QPushButton {{ background:{palette['pill']}; "
-            f"color:{palette['text']};"
+            f"color:{self._font_color('emotion_buttons', palette['text'])};"
             f" border:1px solid {palette['border']}; border-radius:16px;"
-            f" padding:6px 13px; font-size:{font_size}px; }}"
+            f" padding:6px 13px; font-size:{font_size}px;{family_css} }}"
             f"QPushButton:hover {{ border-color:{palette['accent2']}; "
             f"color:{palette['accent2']}; }}"
             f"QPushButton:checked {{ background:{palette['hover']};"
