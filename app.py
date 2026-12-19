@@ -2202,17 +2202,20 @@ class SettingsDialog(QDialog):
         # Show/hide + font / text colour per target, merged into
         # one group (1.10): the old separate 表示する項目 group
         # duplicated this group's item list, and its grid made the
-        # tab force horizontal scrolling.  The rows form one grid:
-        # a 「表示」 header over the show/hide checkbox column (an
-        # unlabelled checkbox read as a meaningless selection box),
-        # then the item name, its font status right beside it, and
-        # the buttons following the status — the slack goes to a
-        # trailing stretch column, not between status and buttons.
-        # The show items that are not font targets （日付 / 状態
-        # 表示 / 設定ボタン） get checkbox + name rows in the same
-        # grid.  The avatar name (logo) takes gradient start/end
-        # colours instead of one colour.  Unset targets keep the
-        # size-scale sizing and theme colours.
+        # tab force horizontal scrolling.  The rows form one grid
+        # with shared columns: the item name, its font status right
+        # beside it, the buttons following the status, and — on the
+        # RIGHT side of the row — the show/hide checkbox carrying
+        # its own visible label 「表示」 (J's decision: a bare
+        # checkbox at the head of the row read as a meaningless
+        # selection box).  The show items that are not font targets
+        # （日付 / 状態表示 / 設定ボタン） get name + labelled
+        # 表示 rows in the same grid, so every row's columns line
+        # up.  The slack goes to a trailing stretch column, not
+        # between status and buttons.  The avatar name (logo)
+        # takes gradient start/end colours instead of one colour.
+        # Unset targets keep the size-scale sizing and theme
+        # colours.
         fonts_group = make_group(tr("表示とフォント"))
         fonts_layout = QGridLayout(fonts_group)
         self.appearance_show = {}
@@ -2226,31 +2229,27 @@ class SettingsDialog(QDialog):
                     self.appearance_fonts[target] = entry
         self.font_status = {}
         self.font_buttons = {}
-        header = QLabel(tr("表示"))
-        header.setToolTip(tr("各項目を表示するかどうか"))
-        fonts_layout.addWidget(header, 0, 0, Qt.AlignCenter)
-        row_idx = 1
+        row_idx = 0
         for key, label in [
                 ("logo", tr("アバター名")), ("clock", tr("時計")),
                 ("weather", tr("天気")), ("message", tr("ひとこと")),
                 ("emotion_buttons", tr("感情ボタン"))]:
-            check = QCheckBox()
-            check.setToolTip(tr("表示する"))
+            check = QCheckBox(tr("表示"))
+            check.setToolTip(tr("この項目を表示するかどうか"))
             check.setChecked(show.get(key, True))
             self.appearance_show[key] = check
-            fonts_layout.addWidget(check, row_idx, 0, Qt.AlignCenter)
-            fonts_layout.addWidget(QLabel(label), row_idx, 1)
+            fonts_layout.addWidget(QLabel(label), row_idx, 0)
             status = QLabel("")
             status.setMinimumWidth(0)
             self.font_status[key] = status
-            fonts_layout.addWidget(status, row_idx, 2)
+            fonts_layout.addWidget(status, row_idx, 1)
             font_btn = QPushButton(tr("フォント"))
             font_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             font_btn.setToolTip(tr("フォント（種類・大きさ・太字・斜体）を選ぶ"))
             font_btn.clicked.connect(
                 lambda _=False, k=key: self._pick_font(k))
             self.font_buttons[key] = font_btn
-            fonts_layout.addWidget(font_btn, row_idx, 3)
+            fonts_layout.addWidget(font_btn, row_idx, 2)
             if key == "logo":
                 color_cell = QWidget()
                 color_row = QHBoxLayout(color_cell)
@@ -2271,7 +2270,7 @@ class SettingsDialog(QDialog):
                 end_btn.clicked.connect(
                     lambda _=False: self._pick_gradient_color("gradient_end"))
                 color_row.addWidget(end_btn)
-                fonts_layout.addWidget(color_cell, row_idx, 4)
+                fonts_layout.addWidget(color_cell, row_idx, 3)
             else:
                 color_btn = QPushButton(tr("文字色"))
                 color_btn.setSizePolicy(
@@ -2279,27 +2278,29 @@ class SettingsDialog(QDialog):
                 color_btn.setToolTip(tr("文字の色を選ぶ"))
                 color_btn.clicked.connect(
                     lambda _=False, k=key: self._pick_text_color(k))
-                fonts_layout.addWidget(color_btn, row_idx, 4)
+                fonts_layout.addWidget(color_btn, row_idx, 3)
             reset_btn = QPushButton(tr("リセット"))
             reset_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             reset_btn.setToolTip(tr("この項目のフォント・色を既定に戻す"))
             reset_btn.clicked.connect(
                 lambda _=False, k=key: self._reset_font(k))
-            fonts_layout.addWidget(reset_btn, row_idx, 5)
+            fonts_layout.addWidget(reset_btn, row_idx, 4)
+            fonts_layout.addWidget(check, row_idx, 6)
             self._refresh_font_status(key)
             row_idx += 1
         for key, label in [("date", tr("日付")), ("status", tr("状態表示")),
                            ("settings_buttons", tr("設定ボタン"))]:
-            check = QCheckBox()
-            check.setToolTip(tr("表示する"))
+            check = QCheckBox(tr("表示"))
+            check.setToolTip(tr("この項目を表示するかどうか"))
             check.setChecked(show.get(key, True))
             self.appearance_show[key] = check
-            fonts_layout.addWidget(check, row_idx, 0, Qt.AlignCenter)
-            fonts_layout.addWidget(QLabel(label), row_idx, 1)
+            fonts_layout.addWidget(QLabel(label), row_idx, 0)
+            fonts_layout.addWidget(check, row_idx, 6)
             row_idx += 1
-        # Slack lands after the buttons, never between the status
-        # text and the buttons it belongs to.
-        fonts_layout.setColumnStretch(6, 1)
+        # Slack lands between the button zone and the right-side
+        # 表示 checkbox, never between the status text and the
+        # buttons it belongs to.
+        fonts_layout.setColumnStretch(5, 1)
         layout.addWidget(fonts_group)
         layout.addStretch(1)
         return scroll_wrap(w)
