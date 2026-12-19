@@ -17,6 +17,68 @@
 // (browser built-in speechSynthesis, spoken here in the page).
 'use strict';
 
+// ---- Extension-context guard ----
+// When the extension is reloaded or updated, content scripts already
+// injected into open pages are orphaned: chrome.runtime.id goes away
+// and every chrome.* call throws "Extension context invalidated".
+// Detect that once and shut this copy down quietly — observers
+// disconnected, timers cleared, no further chrome calls — instead
+// of throwing an uncaught error on every new chat bubble. A page
+// reload injects the fresh script and everything resumes.
+let contextDead = false;
+const scriptTimers = [];
+function every(fn, ms) {
+  const id = setInterval(fn, ms);
+  scriptTimers.push(id);
+  return id;
+}
+function shutdownOrphanedScript() {
+  if (contextDead) return;
+  contextDead = true;
+  for (const id of scriptTimers) clearInterval(id);
+  scriptTimers.length = 0;
+  try {
+    if (linesHeartbeatTimer) {
+      clearInterval(linesHeartbeatTimer);
+      linesHeartbeatTimer = null;
+    }
+  } catch (e) { /* heartbeat not armed yet */ }
+  try { observer.disconnect(); } catch (e) { /* not observing yet */ }
+  try { avatarObserver.disconnect(); } catch (e) { /* not yet */ }
+}
+function extAlive() {
+  if (contextDead) return false;
+  try {
+    if (!chrome.runtime || !chrome.runtime.id) {
+      throw new Error('Extension context invalidated');
+    }
+    return true;
+  } catch (e) {
+    shutdownOrphanedScript();
+    return false;
+  }
+}
+// chrome.i18n.getMessage that never throws: '' once the context is
+// gone (callers fall back to their literal default).
+function i18nMsg(key) {
+  if (!extAlive()) return '';
+  try {
+    return chrome.i18n.getMessage(key) || '';
+  } catch (e) {
+    if (isInvalidatedContextError(e)) shutdownOrphanedScript();
+    return '';
+  }
+}
+// chrome.storage.sync.set that never throws.
+function storageSet(values) {
+  if (!extAlive()) return;
+  try {
+    chrome.storage.sync.set(values);
+  } catch (e) {
+    if (isInvalidatedContextError(e)) shutdownOrphanedScript();
+  }
+}
+
 const DEFAULTS = {
   enabled: true, // master on/off: false stops playback, suppresses auto-read, hides bubble buttons
   engineType: 'api',
@@ -49,6 +111,8 @@ const DEFAULTS = {
   stopOnSend: true, // stop read-aloud when posting
   avatarUrl: 'http://127.0.0.1:8931/state',
   voiceUpdatedAt: 0, // two-way sync timestamp with the app
+  linesChatId: '', // app-registered one-liner chat: this tab is sync-only
+  linesHeartbeatSec: 0, // monitor heartbeat period from the app
 };
 
 let settings = { ...DEFAULTS };
@@ -58,11 +122,13 @@ let playing = false;
 let currentSide = null; // side of the sentence now playing/synthesizing
 
 chrome.storage.sync.get(DEFAULTS, (s) => {
+  if (!extAlive()) return;
   settings = { ...DEFAULTS, ...s };
   applyEnabled();
 });
 let applyingAppSettings = false;
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (!extAlive()) return;
   if (area !== 'sync') return;
   for (const [k, v] of Object.entries(changes)) settings[k] = v.newValue;
   if ('enabled' in changes) applyEnabled();
@@ -156,22 +222,82 @@ function extensionSideToApp(side) {
 }
 
 function appFetch(url, options) {
+  if (!extAlive()) {
+    return Promise.reject(new Error('Extension context invalidated'));
+  }
   return new Promise((resolve, reject) => {
-    chrome.runtime.sendMessage({ type: 'app-fetch', url, options }, (res) => {
-      if (chrome.runtime.lastError || !res || res.error) {
-        reject(new Error(res?.error || 'app-fetch failed')); return;
-      }
-      resolve({ ok: res.ok, status: res.status,
-        json: async () => JSON.parse(res.text),
-        text: async () => res.text });
-    });
+    try {
+      chrome.runtime.sendMessage({ type: 'app-fetch', url, options }, (res) => {
+        if (chrome.runtime.lastError || !res || res.error) {
+          reject(new Error(res?.error || 'app-fetch failed')); return;
+        }
+        resolve({ ok: res.ok, status: res.status,
+          json: async () => JSON.parse(res.text),
+          text: async () => res.text });
+      });
+    } catch (e) {
+      if (isInvalidatedContextError(e)) shutdownOrphanedScript();
+      reject(e);
+    }
   });
 }
+// The app registers one chat as the one-liner link target. A tab
+// showing that chat is sync-only: it must not drive the avatar and
+// must not read messages aloud (its posts would be read as speech),
+// but one-liner marker posts are still forwarded as usual.
+function isLinesSyncChat() {
+  return !!settings.linesChatId
+    && settings.linesChatId === currentChatId();
+}
+
+function applyLinesSync(ls) {
+  if (!ls) return;
+  const next = { linesChatId: ls.chat_id || '',
+                 linesHeartbeatSec: Number(ls.heartbeat_sec) || 0 };
+  if (next.linesChatId !== settings.linesChatId
+      || next.linesHeartbeatSec !== settings.linesHeartbeatSec) {
+    Object.assign(settings, next);
+    storageSet(next);
+  }
+  armLinesHeartbeat();
+}
+
+// The app keeps a minimized window open on this chat (ひとこと監視
+// モニター) so marker posts keep arriving. The page is live — new
+// posts appear on their own, nothing reloads it — so the only job
+// here is proving the window still exists. One heartbeat per
+// posting cycle is enough: the period is the app's posting
+// interval, delivered in the sync payload, and the app checks
+// liveness once per cycle, shortly before the next post is due.
+// Only the sync chat's page beats; if the beats stop (window
+// closed), the app reopens the window itself.
+let linesHeartbeatTimer = null;
+let linesHeartbeatSec = 0;
+
+function armLinesHeartbeat() {
+  const sec = Number(settings.linesHeartbeatSec) || 0;
+  if (!sec || !isLinesSyncChat()) return;
+  if (linesHeartbeatTimer && sec === linesHeartbeatSec) return;
+  const beat = () => {
+    if (!isLinesSyncChat()) return;
+    appFetch(appBaseUrl() + '/lines-heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: settings.linesChatId }),
+    }).catch(() => {});
+  };
+  if (linesHeartbeatTimer) clearInterval(linesHeartbeatTimer);
+  linesHeartbeatSec = sec;
+  beat();
+  linesHeartbeatTimer = setInterval(beat, sec * 1000);
+}
+
 async function syncSettingsFromApp() {
   try {
     const res = await appFetch(appBaseUrl() + '/extension-settings');
     if (!res.ok) return;
     const data = await res.json();
+    applyLinesSync(data.lines_sync);
     const voice = data.voice || {};
     if (!voice.updated_at || voice.updated_at <= (settings.voiceUpdatedAt || 0)) return;
     const patch = {
@@ -182,7 +308,7 @@ async function syncSettingsFromApp() {
       ...appSidePatch('user', voice.user),
     };
     applyingAppSettings = true;
-    await chrome.storage.sync.set(patch);
+    storageSet(patch);
     Object.assign(settings, patch);
     applyingAppSettings = false;
   } catch (e) { /* app not running: keep local settings */ }
@@ -203,10 +329,10 @@ async function reportVoiceSettingsToApp() {
         updated_at: now,
       } }),
     });
-    chrome.storage.sync.set({ voiceUpdatedAt: now });
+    storageSet({ voiceUpdatedAt: now });
   } catch (e) { /* app not running: reported on next change */ }
 }
-setInterval(syncSettingsFromApp, 30000);
+every(syncSettingsFromApp, 30000);
 setTimeout(syncSettingsFromApp, 1500);
 
 function isUserBubble(bubble) {
@@ -251,36 +377,200 @@ function cleanText(bubble) {
   return text;
 }
 
-function splitSentences(text) {
+/*__PURE_BEGIN__*/
+// ---- Text chunking (pure functions; unit-tested in node) ----
+// Shared by the completion path (splitSentences) and the streaming
+// read-aloud path (planStreamChunks), so both agree on what a sentence
+// boundary is.
+
+function normalizeReadText(text) {
   // A single line break is just visual wrapping in chat: join the lines so
   // they are synthesized as one chunk (each chunk boundary costs a pause).
   // A blank line stays a sentence boundary.
-  const joined = text
+  return text
     .replace(/([^\n])\n(?!\n)/g, '$1')
     .replace(/\n{2,}/g, '\n')
     // Latin sentence ends: ". " / "! " / "? " before a capital, digit or
-    // quote also count as boundaries. Decimals (3.5) and versions (0.2.4)
-    // have no space after the dot, so they are not split.
+    // quote also count as boundaries (marked by an inserted "\n").
+    // Decimals (3.5) and versions (0.2.4) have no space after the dot,
+    // so they are not split.
     .replace(/([.!?])\s+(?=[A-Z0-9"“'「（(])/g, '$1\n');
-  const parts = joined.match(/[^。！？\n]+[。！？]?/g) || [];
-  // Cap chunk length: very long chunks can fail or truncate in the
-  // engine (audio_query carries the text in the URL), which used to
-  // silently skip the rest of the sentence.
+}
+
+// Trim one sentence and cap its length: very long chunks can fail or
+// truncate in the engine (audio_query carries the text in the URL),
+// which used to silently skip the rest of the sentence. Pieces of
+// 1 char or less are dropped, exactly as splitSentences always did.
+function capChunks(part) {
   const out = [];
-  for (const part of parts.map((s) => s.trim()).filter((s) => s.length > 1)) {
-    let rest = part;
-    while (rest.length > 80) {
-      let cut = Math.max(rest.lastIndexOf('、', 80),
-                         rest.lastIndexOf(' ', 80),
-                         rest.lastIndexOf('，', 80));
-      if (cut < 30) cut = 80;
-      out.push(rest.slice(0, cut + 1).trim());
-      rest = rest.slice(cut + 1).trim();
-    }
-    if (rest) out.push(rest);
+  let rest = (part || '').trim();
+  if (rest.length <= 1) return out;
+  while (rest.length > 80) {
+    let cut = Math.max(rest.lastIndexOf('、', 80),
+                       rest.lastIndexOf(' ', 80),
+                       rest.lastIndexOf('，', 80));
+    if (cut < 30) cut = 80;
+    out.push(rest.slice(0, cut + 1).trim());
+    rest = rest.slice(cut + 1).trim();
   }
+  if (rest) out.push(rest);
   return out;
 }
+
+function splitSentences(text) {
+  const joined = normalizeReadText(text);
+  const parts = joined.match(/[^。！？\n]+[。！？]?/g) || [];
+  const out = [];
+  for (const part of parts) out.push(...capChunks(part));
+  return out;
+}
+
+// Streaming commit planner. Both texts are normalized read text
+// (normalizeReadText output); committedText is what earlier calls have
+// already handed to the playback queue, currentText is the bubble's
+// full text right now. Returns the newly committable chunks and the
+// new committedText (always a prefix of currentText). If currentText
+// no longer starts with committedText, the streamed text was revised
+// underneath us: fallback is set, nothing is committed, and the caller
+// stops streaming this bubble (the completion path then reads the
+// remainder after the still-matching prefix, so nothing is read twice).
+// Mid-cut thresholds are two-stage (opts.midCutUsed carries the
+// per-bubble state in and out): the FIRST mid-cut of a bubble fires
+// early (firstTailLimit) so a long opening sentence cannot stall
+// speech right after the fast first chunk; once one has been used,
+// later tails use the conservative tailLimit, since by then playback
+// is flowing and generation has run ahead. The first mid-cut also
+// takes the FIRST cuttable 、 at or after firstMinCut — a much
+// shorter head than later cuts allow (minCut) — because a short
+// head synthesizes fast, which is what closes the gap right after
+// the opening chunk.
+function planStreamChunks(committedText, currentText, opts) {
+  const o = Object.assign(
+    { tailLimit: 120, firstTailLimit: 60, cutAt: 80, minCut: 30,
+      firstMinCut: 15, midCutUsed: false },
+    opts || {});
+  committedText = committedText || '';
+  if (typeof currentText !== 'string'
+      || !currentText.startsWith(committedText)) {
+    return { chunks: [], committedText, fallback: true,
+             midCutUsed: !!o.midCutUsed };
+  }
+  const chunks = [];
+  let tail = currentText.slice(committedText.length);
+  let consumed = 0; // chars of tail committed by this call
+
+  // An unclosed code fence can still be present in the cleaned text
+  // (cleanText strips only closed fences). Nothing at or after it is
+  // committed: the fence may yet swallow or rewrite that text.
+  const fenceIdx = tail.indexOf('```');
+  const limit = fenceIdx === -1 ? tail.length : fenceIdx;
+
+  // Commit every segment closed by a strong boundary. Segments are
+  // maximal runs without "\n"; a segment is closed when it ends with
+  // 。！？ or when a "\n" follows it (paragraph break, or a Latin
+  // boundary inserted by normalizeReadText). Only the final segment
+  // can be open.
+  const segRe = /[^。！？\n]+[。！？]?/g;
+  const segs = [];
+  let m;
+  while ((m = segRe.exec(tail)) !== null) {
+    segs.push({ start: m.index, end: m.index + m[0].length, text: m[0] });
+  }
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    if (s.start >= limit || s.end > limit) break; // reaches the fence
+    const closed = /[。！？]$/.test(s.text)
+      || tail[s.end] === '\n'
+      || i < segs.length - 1;
+    if (!closed) break;
+    chunks.push(...capChunks(s.text));
+    consumed = s.end + (tail[s.end] === '\n' ? 1 : 0);
+  }
+  tail = tail.slice(consumed);
+
+  // Mid cut: an open tail that grows past the limit with no strong
+  // boundary would delay speech too long, so cut it at a 、/，/,
+  // at or before cutAt — but never inside a number (1,000), a URL,
+  // or inline code, and never past an unclosed fence. The limit is
+  // firstTailLimit until this bubble's first mid-cut, then
+  // tailLimit, and the cut position rule differs the same way
+  // (see the note above).
+  let usedMidCut = !!o.midCutUsed;
+  while (tail.length > (usedMidCut ? o.tailLimit : o.firstTailLimit)
+         && !tail.includes('```')) {
+    // A position is cuttable when a 、/，/, sits there without
+    // being inside a number (1,000), a URL, or inline code.
+    const cuttable = (i) => {
+      if (tail[i] !== '、' && tail[i] !== '，' && tail[i] !== ',') return false;
+      if (/\d/.test(tail[i - 1] || '') && /\d/.test(tail[i + 1] || '')) return false;
+      const before = tail.slice(0, i + 1);
+      if ((before.match(/`/g) || []).length % 2 === 1) return false;
+      if (/https?:\/\/\S*$/.test(before) && /^\S/.test(tail.slice(i + 1))) return false;
+      return true;
+    };
+    let cut = -1;
+    const scanEnd = Math.min(o.cutAt, tail.length - 1);
+    if (usedMidCut) {
+      // Later cuts: the last cuttable 、 at or before cutAt, with a
+      // head of at least minCut.
+      for (let i = scanEnd; i >= o.minCut; i--) {
+        if (cuttable(i)) { cut = i; break; }
+      }
+    } else {
+      // The first mid-cut: the first cuttable 、 at or after
+      // firstMinCut (see the note above).
+      for (let i = o.firstMinCut; i <= scanEnd; i++) {
+        if (cuttable(i)) { cut = i; break; }
+      }
+    }
+    if (cut === -1) break;
+    chunks.push(...capChunks(tail.slice(0, cut + 1)));
+    consumed += cut + 1;
+    tail = tail.slice(cut + 1);
+    usedMidCut = true;
+  }
+
+  return {
+    chunks,
+    committedText: committedText + currentText.slice(committedText.length,
+      committedText.length + consumed),
+    fallback: false,
+    midCutUsed: usedMidCut,
+  };
+}
+
+// Ordering gate for completion speaks. A turn can render as several
+// bubbles (segments) when a non-text element such as a file
+// attachment sits mid-message, and each segment runs its own
+// completion path with its own settle timing — so a short final
+// segment can finish settling and enqueue its text seconds before
+// an earlier segment whose text is still changing. Playback itself
+// is a single FIFO queue, so enqueue order is playback order; this
+// helper lets a segment hold its enqueue until every earlier agent
+// segment of the turn has been read. ``segments`` describes the
+// agent bubbles in document order: { agent, pending, read }, where
+// pending means the segment is expected to speak (it was seen
+// streaming, is settling, or was streaming-fed) and read means its
+// text has been handed to the queue. Returns the index of the
+// earliest blocking segment before selfIndex, or -1.
+function completionBlockerIndex(segments, selfIndex) {
+  for (let i = 0; i < selfIndex && i < segments.length; i++) {
+    const s = segments[i];
+    if (s && s.agent && s.pending && !s.read) return i;
+  }
+  return -1;
+}
+
+// True for the error Chrome raises when an orphaned content script
+// (the extension was reloaded or updated under it) touches a
+// chrome.* API: "Extension context invalidated". The context guard
+// at the top of this script uses it to shut the orphaned copy down
+// quietly instead of throwing on every bubble.
+function isInvalidatedContextError(err) {
+  return !!err && typeof err.message === 'string'
+    && err.message.includes('Extension context invalidated');
+}
+/*__PURE_END__*/
 
 const recentReads = new Map(); // `${side}:${text}` -> timestamp of last enqueue
 
@@ -290,11 +580,55 @@ const recentReads = new Map(); // `${side}:${text}` -> timestamp of last enqueue
 // mid-word near the end, while manual replay reads the full text).
 // Wait until the text stops changing before capturing it. Manual replay
 // stays immediate.
+// Agent bubbles in document order, as completionBlockerIndex
+// descriptors (plus the element, for locating this bubble). User
+// bubbles never block: their read-aloud is a separate flow.
+function agentBubbleOrder() {
+  const out = [];
+  document.querySelectorAll('.hatch-chat-groupable-bubble').forEach((el) => {
+    if (isUserBubble(el)) return;
+    out.push({
+      el, agent: true,
+      read: !!el.dataset.yomuseRead,
+      pending: !!(el.dataset.yomuseArmed || el.dataset.yomuseSettling
+                  || el.dataset.yomuseStreamed),
+    });
+  });
+  return out;
+}
+
 function scheduleSettledSpeak(bubble, side) {
   if (bubble.dataset.yomuseSettling) return;
   bubble.dataset.yomuseSettling = 'true';
   let last = cleanText(bubble);
   let waited = 0;
+  // Enqueue this bubble's text, but not before every earlier agent
+  // segment of the turn has been read: a mid-message attachment can
+  // split a turn into several bubbles whose settle times differ by
+  // seconds, and the FIFO queue would otherwise play a later segment
+  // first (observed live 2026-12-18). The wait is capped, so a
+  // predecessor that never speaks costs a few seconds, not silence.
+  let orderWaited = 0;
+  const finishSpeak = () => {
+    if (!bubble.isConnected) {
+      delete bubble.dataset.yomuseSettling;
+      return;
+    }
+    const segs = agentBubbleOrder();
+    const selfIdx = segs.findIndex((s) => s.el === bubble);
+    if (selfIdx > 0 && orderWaited < 4000
+        && completionBlockerIndex(segs, selfIdx) !== -1) {
+      orderWaited += 200;
+      setTimeout(finishSpeak, 200);
+      return;
+    }
+    delete bubble.dataset.yomuseSettling;
+    // If streaming read-aloud already committed part of this bubble,
+    // read only the uncommitted remainder; otherwise the usual path.
+    const st = streamStates.get(bubble);
+    if (st && st.committed) speakStreamRemainder(bubble, side, last);
+    else speakBubble(bubble, side);
+  };
   const tick = () => {
     if (!bubble.isConnected) {
       delete bubble.dataset.yomuseSettling;
@@ -307,14 +641,78 @@ function scheduleSettledSpeak(bubble, side) {
       setTimeout(tick, 350);
       return;
     }
-    delete bubble.dataset.yomuseSettling;
-    if (settings.enabled === false || !settings.autoRead) {
+    if (settings.enabled === false || !settings.autoRead
+        || isLinesSyncChat()) {
+      delete bubble.dataset.yomuseSettling;
       bubble.dataset.yomuseRead = 'true';
       return;
     }
-    speakBubble(bubble, side);
+    finishSpeak();
   };
   setTimeout(tick, 350);
+}
+
+// ---- Streaming read-aloud ----
+// While an agent bubble is still streaming, feed the parts already
+// closed by a strong sentence boundary into the normal playback queue
+// (see planStreamChunks), so speech starts well before the message
+// completes. Per-bubble state lives in this WeakMap, never on the DOM
+// node beyond dataset flags; the bubble element itself is re-read
+// (cleanText) on every feed instead of being held onto.
+const streamStates = new WeakMap(); // bubble -> { committed, fallback, midCutUsed }
+
+function feedStreamingBubble(bubble) {
+  if (bubble.dataset.yomuseRead) return; // history / already handled
+  if (isLinesSyncChat()) return; // sync-only chat is never read aloud
+  if (settings.enabled === false || !settings.autoRead) return;
+  if (settings.agentVoiceEnabled === false) return;
+  if (isStreamingDone(bubble)) return; // the completion path does the rest
+  let st = streamStates.get(bubble);
+  if (!st) {
+    st = { committed: '', fallback: false, midCutUsed: false };
+    streamStates.set(bubble, st);
+  }
+  if (st.fallback) return;
+  const current = normalizeReadText(cleanText(bubble));
+  if (!current) return;
+  const plan = planStreamChunks(st.committed, current,
+                                { midCutUsed: st.midCutUsed });
+  if (plan.fallback) { st.fallback = true; return; }
+  st.committed = plan.committedText;
+  st.midCutUsed = plan.midCutUsed;
+  if (plan.chunks.length) {
+    bubble.dataset.yomuseStreamed = 'true';
+    enqueue(plan.chunks, 'agent', bubble);
+  }
+}
+
+// Completion counterpart of feedStreamingBubble: enqueue only the part
+// of the settled text that streaming did not already commit. When the
+// text was revised mid-stream, only the still-matching prefix is
+// skipped, so the revised part is read exactly once.
+function speakStreamRemainder(bubble, side, settledRaw) {
+  bubble.dataset.yomuseRead = 'true';
+  if (settings.agentVoiceEnabled === false) return;
+  const full = normalizeReadText(settledRaw);
+  const st = streamStates.get(bubble);
+  let skip = 0;
+  if (st && st.committed) {
+    if (full.startsWith(st.committed)) {
+      skip = st.committed.length;
+    } else {
+      while (skip < Math.min(full.length, st.committed.length)
+             && full[skip] === st.committed[skip]) skip++;
+    }
+  }
+  const remainder = full.slice(skip).trim();
+  if (!remainder) return;
+  // Same duplicate guard as speakBubble, keyed on the full text.
+  const key = side + ':' + full;
+  const now = Date.now();
+  if (now - (recentReads.get(key) || 0) < 5000) return;
+  if (recentReads.size > 500) recentReads.clear();
+  recentReads.set(key, now);
+  enqueue(splitSentences(remainder), side, bubble);
 }
 
 function speakBubble(bubble, side, auto = false) {
@@ -350,12 +748,23 @@ let prefetched = null; // { key, promise } for the next queue item
 const keyOf = (item) => `${item.side}:${item.text}`;
 
 function synthPromise(item) {
-  const attempt = () => chrome.runtime.sendMessage(
-    { type: 'synthesize', text: item.text, voice: voiceFor(item.side) }
-  ).then((res) => {
-    if (!res || !res.ok) throw new Error(res?.error || 'synthesis failed');
-    return res.audioUrl;
-  });
+  const attempt = () => {
+    if (!extAlive()) {
+      return Promise.reject(new Error('Extension context invalidated'));
+    }
+    let sent;
+    try {
+      sent = chrome.runtime.sendMessage(
+        { type: 'synthesize', text: item.text, voice: voiceFor(item.side) });
+    } catch (e) {
+      if (isInvalidatedContextError(e)) shutdownOrphanedScript();
+      return Promise.reject(e);
+    }
+    return sent.then((res) => {
+      if (!res || !res.ok) throw new Error(res?.error || 'synthesis failed');
+      return res.audioUrl;
+    });
+  };
   // Retries: a service-worker restart mid-synthesis loses the
   // response and used to skip the sentence silently.
   return attempt()
@@ -416,7 +825,7 @@ toggleBtn.type = 'button';
 toggleBtn.id = 'yomuse-toggle';
 toggleBtn.addEventListener('click', () => {
   settings.enabled = settings.enabled === false;
-  chrome.storage.sync.set({ enabled: settings.enabled });
+  storageSet({ enabled: settings.enabled });
   applyEnabled();
 });
 document.body.appendChild(toggleBtn);
@@ -426,7 +835,7 @@ function applyEnabled() {
   document.body.classList.toggle('yomuse-off', !on);
   toggleBtn.textContent = on ? '🔊' : '🔇';
   toggleBtn.classList.toggle('yomuse-toggle-off', !on);
-  toggleBtn.title = chrome.i18n.getMessage(on ? 'toggleTitleOn' : 'toggleTitleOff') || 'YoMuse';
+  toggleBtn.title = i18nMsg(on ? 'toggleTitleOn' : 'toggleTitleOff') || 'YoMuse';
   toggleBtn.setAttribute('aria-pressed', String(on));
   if (!on) stopAll();
 }
@@ -514,6 +923,7 @@ async function playNext() {
     currentAudio.onerror = advance;
     await currentAudio.play();
   } catch (e) {
+    if (contextDead) { stopAll(); return; } // orphaned copy: go quiet
     console.warn('[YoMuse]', e);
     if (mySession === session) { prefetched = null; playNext(); }
   }
@@ -526,7 +936,7 @@ function attachButton(bubble, side) {
   btn.type = 'button';
   btn.className = 'yomuse-btn';
   btn.textContent = '🔊';
-  btn.title = chrome.i18n.getMessage(side === 'user' ? 'btnTitleUser' : 'btnTitleAgent') || 'YoMuse';
+  btn.title = i18nMsg(side === 'user' ? 'btnTitleUser' : 'btnTitleAgent') || 'YoMuse';
   // Sit just outside the bubble so the button never covers message text:
   // agent bubbles are left-aligned (button to their right), user bubbles
   // are right-aligned (button to their left).
@@ -594,6 +1004,7 @@ function scan(root, initial) {
         // bubble that was never armed is loaded history (e.g. scrolling up),
         // not a new reply.
         bubble.dataset.yomuseArmed = 'true';
+        feedStreamingBubble(bubble);
       } else if (bubble.dataset.yomuseArmed && !bubble.dataset.yomuseRead) {
         clearThinkingLatch();
         analyzeBubbleEmotion(bubble);
@@ -611,7 +1022,9 @@ function scan(root, initial) {
     }
     if (side !== 'agent' && !bubble.dataset.yomuseRead) {
       if (settings.enabled === false) bubble.dataset.yomuseRead = 'true';
-      else if (settings.userAutoRead) speakBubble(bubble, side);
+      else if (settings.userAutoRead && !isLinesSyncChat()) {
+        speakBubble(bubble, side);
+      }
     }
   });
 }
@@ -626,6 +1039,7 @@ function scheduleScan() {
 }
 
 const observer = new MutationObserver((mutations) => {
+  if (!extAlive()) return;
   for (const m of mutations) {
     if (m.type === 'attributes' && m.attributeName === 'data-hatch-markdown-streaming') {
       const bubble = m.target.closest?.('.hatch-chat-groupable-bubble');
@@ -652,7 +1066,20 @@ observer.observe(document.body, {
   attributeFilter: ['data-hatch-markdown-streaming'],
 });
 
+// Streaming text growth is mostly characterData, which the observer
+// above does not watch; poll the (at most one) streaming bubble and
+// feed its newly closed sentences to the playback queue.
+every(() => {
+  if (!extAlive()) return;
+  document.querySelectorAll('[data-hatch-markdown-streaming="true"]')
+    .forEach((el) => {
+      const bubble = el.closest('.hatch-chat-groupable-bubble');
+      if (bubble && !isUserBubble(bubble)) feedStreamingBubble(bubble);
+    });
+}, 400);
+
 chrome.runtime.onMessage.addListener((msg) => {
+  if (!extAlive()) return;
   if (msg?.type === 'speakText' && msg.text) enqueue(splitSentences(msg.text), msg.side);
   if (msg?.type === 'stop') stopAll();
 });
@@ -722,10 +1149,12 @@ function analyzeBubbleEmotion(bubble) {
   }
 }
 fetchEmotionDictionary();
-setInterval(fetchEmotionDictionary, 300000);
+every(fetchEmotionDictionary, 300000);
 
 function pushAvatarState() {
+  if (!extAlive()) return;
   if (settings.avatarSync === false) return;
+  if (isLinesSyncChat()) return; // sync-only chat never drives the avatar
   const st = avatarStateNow();
   const now = Date.now();
   const chatId = currentChatId();
@@ -755,15 +1184,16 @@ function pushAvatarState() {
     }).catch(() => {});
   } catch (e) { /* avatar server down: ignore */ }
 }
-setInterval(pushAvatarState, 200);
+every(pushAvatarState, 200);
 // React to streaming start/stop immediately instead of waiting for
 // the next poll tick.
 let avatarPushQueued = false;
-new MutationObserver(() => {
+const avatarObserver = new MutationObserver(() => {
   if (avatarPushQueued) return;
   avatarPushQueued = true;
   setTimeout(() => { avatarPushQueued = false; pushAvatarState(); }, 50);
-}).observe(document.documentElement, {
+});
+avatarObserver.observe(document.documentElement, {
   subtree: true, childList: true,
   attributes: true, attributeFilter: ['data-hatch-markdown-streaming'],
 });

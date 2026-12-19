@@ -15,7 +15,7 @@
 - Linux: run `yomuse/YoMuse` — `chmod +x YoMuse` if needed（必要なら実行権限を付けてください）
 - Follow the setup wizard（初期設定ウィザードに従ってください）
 - Load the `extension/` folder from your browser's extensions page, "Load unpacked"（ブラウザの拡張機能ページから「パッケージ化されていない拡張機能を読み込む」で `extension/` フォルダを選んでください）
-- Supported browsers: Chromium-based (Brave / Chrome / Edge). Firefox is not supported yet; it is planned soon!（対応ブラウザはChromium系。Firefoxは現在未対応です。近いうちに開発・実装する予定です！）
+- Supported browsers: Chromium-based (Brave / Chrome / Edge). Firefox is not supported.（対応ブラウザはChromium系。Firefoxには対応していません）
 
 ### Usage（使い方）
 

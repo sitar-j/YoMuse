@@ -1,4 +1,4 @@
-# YoMuse（よむーず） 1.04
+# YoMuse（よむーず） 1.10
 
 - A Chromium extension that reads Muse (muse.ai) chats aloud — Muse's replies and your own messages, each with its own voice（Muse（muse.ai）のチャットを読み上げる Chromium 拡張。Muse の返信と自分の発言に、それぞれ別の声を設定できます）
 - YoMuse Home gadget integration — sends state and emotion labels (never chat text) to the local YoMuse Home app（YoMuse Home ガジェット連携 — 状態と感情ラベルだけをローカルの YoMuse Home へ送ります。本文は送りません）
@@ -22,7 +22,7 @@
 ### Supported Browsers（対応ブラウザ）
 - Brave — verified by the author（作者の環境で動作確認済み）
 - Google Chrome / Microsoft Edge — the same package works as-is (Chromium / Manifest V3); other Chromium-based browsers may also work but are unverified（同じパッケージがそのまま動作します。その他の Chromium 系ブラウザは動作する可能性がありますが未検証です）
-- Firefox — not supported yet（現在未対応です。近いうちに開発・実装する予定です！）
+- Firefox — not supported（対応していません）
 - Safari — not supported（対応していません）
 
 ### Installation（インストール）

@@ -421,6 +421,82 @@ class MigrationTests(unittest.TestCase):
         self.assertNotIn("lines_frequency", snap)
 
 
+class PromptEmotionMismatchTests(unittest.TestCase):
+    def _cfg(self, extra, snap_extra="same"):
+        cfg = dict(PromptTests.CFG)
+        cfg["extra_enabled"] = extra
+        if snap_extra == "same":
+            cfg["lines_prompt_generated_with"] = core.prompt_snapshot(cfg)
+        elif snap_extra is None:
+            cfg["lines_prompt_generated_with"] = None
+        else:
+            snap = core.prompt_snapshot(cfg)
+            snap["extra_enabled"] = snap_extra
+            cfg["lines_prompt_generated_with"] = snap
+        return cfg
+
+    def test_snapshot_records_extra_enabled(self):
+        self.assertFalse(core.prompt_snapshot(
+            self._cfg(False))["extra_enabled"])
+        self.assertTrue(core.prompt_snapshot(
+            self._cfg(True))["extra_enabled"])
+
+    def test_no_snapshot_no_emotion_mismatch(self):
+        cfg = self._cfg(True, snap_extra=None)
+        self.assertFalse(core.prompt_emotion_mismatch(cfg))
+
+    def test_snapshot_without_key_no_emotion_mismatch(self):
+        cfg = self._cfg(True)
+        snap = dict(cfg["lines_prompt_generated_with"])
+        del snap["extra_enabled"]
+        cfg["lines_prompt_generated_with"] = snap
+        self.assertFalse(core.prompt_emotion_mismatch(cfg))
+
+    def test_matching_extra_no_emotion_mismatch(self):
+        for extra in (False, True):
+            cfg = self._cfg(extra)
+            self.assertFalse(core.prompt_emotion_mismatch(cfg))
+            self.assertFalse(core.prompt_mismatch(cfg))
+
+    def test_toggled_extra_is_emotion_mismatch(self):
+        # Legacy snapshots (no effective-set key) compare the Extra
+        # master switch, as they always did.
+        for recorded, current in ((False, True), (True, False)):
+            cfg = self._cfg(current, snap_extra=recorded)
+            snap = dict(cfg["lines_prompt_generated_with"])
+            del snap["emotions"]
+            cfg["lines_prompt_generated_with"] = snap
+            self.assertTrue(core.prompt_emotion_mismatch(cfg))
+            # An emotion difference always implies a general mismatch.
+            self.assertTrue(core.prompt_mismatch(cfg))
+
+    def test_toggled_extra_with_enabled_emotion_is_mismatch(self):
+        # New snapshots record the effective set: turning Extra on
+        # changes the set when an Extra emotion is enabled.
+        cfg = self._cfg(False)
+        cfg["emotion_enabled"] = {"relieved": True}
+        cfg["lines_prompt_generated_with"] = core.prompt_snapshot(cfg)
+        cfg["extra_enabled"] = True
+        self.assertTrue(core.prompt_emotion_mismatch(cfg))
+        self.assertTrue(core.prompt_mismatch(cfg))
+
+    def test_single_emotion_flag_change_is_mismatch(self):
+        cfg = self._cfg(True)
+        cfg["emotion_enabled"] = {"relieved": True}
+        cfg["lines_prompt_generated_with"] = core.prompt_snapshot(cfg)
+        cfg["emotion_enabled"] = {}
+        self.assertTrue(core.prompt_emotion_mismatch(cfg))
+        self.assertTrue(core.prompt_mismatch(cfg))
+
+    def test_master_toggle_alone_keeps_effective_set(self):
+        # With no Extra emotion enabled, the master switch alone
+        # does not change the effective set the prompt carries.
+        cfg = self._cfg(False)
+        cfg["lines_prompt_generated_with"] = core.prompt_snapshot(cfg)
+        cfg["extra_enabled"] = True
+        self.assertFalse(core.prompt_emotion_mismatch(cfg))
+
+
 class ProfileTests(unittest.TestCase):
     def test_round_trip_multiple_and_delete(self):
         with tempfile.TemporaryDirectory() as td:
@@ -488,6 +564,44 @@ class ProfileTests(unittest.TestCase):
             bad.write_text("[1, 2]", encoding="utf-8")
             with self.assertRaises(ValueError):
                 core.import_config(bad)
+
+
+class EffectiveEmotionSetTests(unittest.TestCase):
+    """1.10 #8: prompts and the receiver follow the effective
+    enabled set (core.enabled_emotions), not just the Extra
+    master toggle."""
+
+    def _cfg(self, **over):
+        cfg = dict(PromptTests.CFG)
+        cfg.update(over)
+        return cfg
+
+    def test_definition_prompt_lists_only_enabled(self):
+        cfg = self._cfg(extra_enabled=True,
+                        emotion_enabled={"relieved": True})
+        prompt = core.definition_prompt(cfg)
+        self.assertIn("relieved", prompt)
+        self.assertNotIn("ecstasy", prompt)
+        cfg = self._cfg(extra_enabled=True, emotion_enabled={})
+        self.assertNotIn("relieved", core.definition_prompt(cfg))
+
+    def test_normalize_line_uses_allowed_set(self):
+        line = {"text": "x", "emotion": "relieved"}
+        kept = core.normalize_line(
+            line, True, allowed_emotions=["neutral", "relieved"])
+        self.assertEqual(kept["emotion"], "relieved")
+        dropped = core.normalize_line(
+            line, True, allowed_emotions=["neutral", "happy"])
+        self.assertEqual(dropped["emotion"], "neutral")
+
+    def test_store_routes_through_allowed_set(self):
+        store = make_store()
+        store.allowed_emotions = ["neutral", "happy"]
+        store.add({"text": "a", "emotion": "relieved"})
+        self.assertEqual(store.lines[-1]["emotion"], "neutral")
+        store.allowed_emotions = ["neutral", "relieved"]
+        store.add({"text": "b", "emotion": "relieved"})
+        self.assertEqual(store.lines[-1]["emotion"], "relieved")
 
 
 if __name__ == "__main__":

@@ -7,6 +7,19 @@
 // (not exposed in the popup) remain shared defaults read from storage here.
 'use strict';
 
+// Context guard: when the extension is reloaded or updated, this
+// service worker is replaced; a handler still running from the old
+// copy must not touch chrome.* APIs with a dead context (callers
+// then see "Extension context invalidated"). Check before acting
+// and fail quietly — the new worker takes over from there.
+function bgAlive() {
+  try {
+    return !!(chrome.runtime && chrome.runtime.id);
+  } catch (e) {
+    return false;
+  }
+}
+
 const GLOBAL_DEFAULTS = {
   pitch: 0,
   intonation: 1.0,
@@ -93,6 +106,7 @@ async function fetchSpeakers(engineUrl) {
 }
 
 chrome.commands.onCommand.addListener(async (command) => {
+  if (!bgAlive()) return;
   if (command !== 'stop-reading') return;
   const tabs = await chrome.tabs.query({ url: 'https://muse.ai/*' });
   for (const t of tabs) {
@@ -101,6 +115,7 @@ chrome.commands.onCommand.addListener(async (command) => {
 });
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (!bgAlive()) return false;
   if (msg?.type === 'synthesize') {
     const fn = msg.voice?.engineType === 'openai' ? synthesizeOpenAI : synthesize;
     fn(msg.text, msg.voice)

@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import random
+import re
 import sys
 import time
 import uuid
@@ -34,8 +35,9 @@ def enabled_emotions(cfg):
     return [e for e in base if e == "neutral" or flags.get(e, e in EMOTIONS)]
 STATES = ["idle", "thinking", "speaking"]
 # Optional state-image slots (not emotions): image/thinking/ is shown
-# only while Muse is thinking, falling back to the current face.
-STATE_IMAGE_STATES = ["thinking"]
+# only while Muse is thinking, image/speaking/ only while the chat
+# voice is speaking; both fall back to the current face when empty.
+STATE_IMAGE_STATES = ["thinking", "speaking"]
 SCENES = ["any", "morning", "daytime", "evening", "night", "weekend"]
 CATEGORIES = ["base", "time", "season", "weather", "state"]
 # One-liner gate (1.03): a line belongs to exactly one category and,
@@ -63,6 +65,590 @@ FREQUENCY_PRESETS = {
 SIZE_SCALES = {"xsmall": 0.65, "small": 0.8, "medium": 1.0,
                "large": 1.25, "xlarge": 1.5}
 
+# ------------------------------------------------------- colour themes
+# Independent named themes (1.10).  A theme is pure data: a colour
+# palette over the roles the UI actually paints with, plus the
+# dark/light "scheme" used where only two variants exist (combo
+# arrow icons, the avatar-name gradient defaults) and the matching
+# "family" ("dark"/"light") the selection UI groups by.  "dark" and
+# "light" reproduce the pre-theme palettes exactly, so an existing
+# dark/light setting maps onto the same-named preset unchanged.
+# "system" is not a theme: it resolves to dark or light by the OS.
+# "random" / "random_light" / "random_dark" are selections, not
+# themes: they re-pick a concrete theme at every app launch.
+#
+# Dark themes are tinted, never pure black: the base colours always
+# carry a hue (deep blue, plum, brown...), so switching themes is
+# perceptible even though every one of them is dark.
+#
+# Round-3 rebuild (#25/#26): the set is smaller (8 dark / 7 light)
+# and designed colour-first, not name-first — each theme's
+# background is anchored on a distinct position of the RGBCMY +
+# black/white hue wheel, the surface/accent colours are built from
+# that anchor, and only then is the theme named.  The first round's
+# name-first palettes collided (spring ≒ forest, summer ≒ aqua /
+# pastel, the dark set all navy/charcoal), so the seasons were
+# dismantled: autumn keeps its amber/rust story, winter became
+# snow (cool white-blue), spring/summer are gone, and the dark
+# backgrounds are spread boldly across the wheel (moss green and a
+# deep-wine sunset are new; moon/architecture/catppuccin folded
+# into dark/nord/plum).  A test asserts every pair of backgrounds
+# stays clearly apart in HSV space.  Removed/renamed ids resolve
+# through THEME_LEGACY_MAP below, so an old config never breaks.
+THEME_ROLES = ("bg", "surface", "surface2", "hover", "border", "text",
+               "muted", "accent", "accent2", "card", "pill",
+               "stage1", "stage2", "stage3", "face_bg")
+
+
+def _theme(scheme, colors):
+    return {"scheme": scheme, "family": scheme, "colors": colors}
+
+
+THEMES = {
+    "dark": _theme("dark", {
+        "bg": "#101218", "surface": "#1a1d27", "surface2": "#232733",
+        "hover": "#2c3247", "border": "#343a4d", "text": "#e8eaf0",
+        "muted": "#8b94b3", "accent": "#7a6ff0", "accent2": "#4fd8e8",
+        "card": "rgba(16,22,42,215)", "pill": "rgba(13,18,34,215)",
+        "stage1": "#0a0f20", "stage2": "#070a14", "stage3": "#0b0a1a",
+        "face_bg": "#05070f",
+    }),
+    "neon": _theme("dark", {
+        "bg": "#0d0616", "surface": "#170b28", "surface2": "#221238",
+        "hover": "#33205a", "border": "#4a2f78", "text": "#f2eaff",
+        "muted": "#9a86bd", "accent": "#ff2ea6", "accent2": "#00e5ff",
+        "card": "rgba(13,6,24,215)", "pill": "rgba(10,4,20,215)",
+        "stage1": "#0a0414", "stage2": "#08030f", "stage3": "#120626",
+        "face_bg": "#05030a",
+    }),
+    "sunset": _theme("dark", {
+        "bg": "#260d12", "surface": "#38161d", "surface2": "#4a1f28",
+        "hover": "#63313c", "border": "#7d4653", "text": "#fdeede",
+        "muted": "#cf9d92", "accent": "#ff7e47", "accent2": "#ffb347",
+        "card": "rgba(34,13,17,215)", "pill": "rgba(28,10,14,215)",
+        "stage1": "#1c090d", "stage2": "#150710", "stage3": "#220b16",
+        "face_bg": "#0d0407",
+    }),
+    "moss": _theme("dark", {
+        "bg": "#0e1a0e", "surface": "#162416", "surface2": "#20331f",
+        "hover": "#2d4729", "border": "#3f6038", "text": "#eaf5e4",
+        "muted": "#97b28c", "accent": "#7ac74f", "accent2": "#d8c95a",
+        "card": "rgba(12,22,12,215)", "pill": "rgba(9,17,9,215)",
+        "stage1": "#0a1409", "stage2": "#070f07", "stage3": "#0c180c",
+        "face_bg": "#040805",
+    }),
+    "abyss": _theme("dark", {
+        "bg": "#0b1e24", "surface": "#122a33", "surface2": "#1a3745",
+        "hover": "#264a5c", "border": "#356176", "text": "#e6f4f5",
+        "muted": "#93b2bb", "accent": "#2fbfa8", "accent2": "#57c7e8",
+        "card": "rgba(9,22,28,215)", "pill": "rgba(7,17,22,215)",
+        "stage1": "#081419", "stage2": "#060f14", "stage3": "#081820",
+        "face_bg": "#03090c",
+    }),
+    "nord": _theme("dark", {
+        "bg": "#2e3440", "surface": "#3b4252", "surface2": "#434c5e",
+        "hover": "#4c566a", "border": "#616e87", "text": "#eceff4",
+        "muted": "#b8c0d4", "accent": "#88c0d0", "accent2": "#a3be8c",
+        "card": "rgba(46,52,64,225)", "pill": "rgba(40,45,57,225)",
+        "stage1": "#272c38", "stage2": "#232833", "stage3": "#2b303d",
+        "face_bg": "#1d212b",
+    }),
+    "plum": _theme("dark", {
+        "bg": "#1c1420", "surface": "#291d2e", "surface2": "#362639",
+        "hover": "#46324a", "border": "#594360", "text": "#f3e9f2",
+        "muted": "#bd9fb8", "accent": "#d98ac2", "accent2": "#9a86e8",
+        "card": "rgba(24,16,28,215)", "pill": "rgba(20,13,24,215)",
+        "stage1": "#150e19", "stage2": "#100a13", "stage3": "#180f1e",
+        "face_bg": "#0a060d",
+    }),
+    "espresso": _theme("dark", {
+        "bg": "#1a130e", "surface": "#261b13", "surface2": "#33251a",
+        "hover": "#453223", "border": "#5a4330", "text": "#f5ead9",
+        "muted": "#c2a582", "accent": "#e09f5a", "accent2": "#e8c87a",
+        "card": "rgba(24,17,12,215)", "pill": "rgba(20,14,10,215)",
+        "stage1": "#130d09", "stage2": "#0f0a07", "stage3": "#17100b",
+        "face_bg": "#080503",
+    }),
+    "light": _theme("light", {
+        "bg": "#f4f6fb", "surface": "#ffffff", "surface2": "#e8edf7",
+        "hover": "#dbe4f5", "border": "#c3cede", "text": "#1c2333",
+        "muted": "#5d6a82", "accent": "#6558d3", "accent2": "#087f96",
+        "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
+        "stage1": "#eef3ff", "stage2": "#f7f9ff", "stage3": "#f3efff",
+        "face_bg": "#eef1f8",
+    }),
+    "sakura": _theme("light", {
+        "bg": "#fdf3f5", "surface": "#ffffff", "surface2": "#fbe4ea",
+        "hover": "#f7cfdb", "border": "#edaec2", "text": "#3d2230",
+        "muted": "#8f6274", "accent": "#c2437f", "accent2": "#5a7fc2",
+        "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
+        "stage1": "#fce8ee", "stage2": "#fff8fa", "stage3": "#f3e8fb",
+        "face_bg": "#fbeef2",
+    }),
+    "sand": _theme("light", {
+        "bg": "#faf6ee", "surface": "#fffdf7", "surface2": "#f1e8d5",
+        "hover": "#e7d9ba", "border": "#d3bf98", "text": "#38301e",
+        "muted": "#7d7050", "accent": "#a86f14", "accent2": "#4a7a8c",
+        "card": "rgba(255,255,255,225)", "pill": "rgba(255,253,247,225)",
+        "stage1": "#f5edd9", "stage2": "#fdfaf2", "stage3": "#f0ead9",
+        "face_bg": "#f6efe0",
+    }),
+    "autumn": _theme("light", {
+        "bg": "#f3ddba", "surface": "#fffaf0", "surface2": "#eed3a0",
+        "hover": "#e5c07e", "border": "#cfa75f", "text": "#38220f",
+        "muted": "#7d5f36", "accent": "#b95c1e", "accent2": "#6d7a1f",
+        "card": "rgba(255,250,240,225)", "pill": "rgba(255,250,240,225)",
+        "stage1": "#f0d7ab", "stage2": "#faf0da", "stage3": "#f3e3c2",
+        "face_bg": "#efdbb4",
+    }),
+    "aqua": _theme("light", {
+        "bg": "#e6f7f4", "surface": "#ffffff", "surface2": "#d0eee8",
+        "hover": "#b2e3d8", "border": "#8acabd", "text": "#123330",
+        "muted": "#4c7670", "accent": "#0e8577", "accent2": "#1a6fd4",
+        "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
+        "stage1": "#d8f2ec", "stage2": "#f4fcfa", "stage3": "#e0eefb",
+        "face_bg": "#dcf2ec",
+    }),
+    "forest": _theme("light", {
+        "bg": "#f0f5ec", "surface": "#fcfef9", "surface2": "#e0ecd6",
+        "hover": "#cde3ba", "border": "#aec79b", "text": "#1e3016",
+        "muted": "#5c7350", "accent": "#3e7a26", "accent2": "#a86a12",
+        "card": "rgba(255,255,255,225)", "pill": "rgba(252,254,249,225)",
+        "stage1": "#e6f0da", "stage2": "#f8fbf2", "stage3": "#eef0da",
+        "face_bg": "#e9f2df",
+    }),
+    "snow": _theme("light", {
+        "bg": "#c9dcf7", "surface": "#f4f9ff", "surface2": "#b7d0f4",
+        "hover": "#9dbdf0", "border": "#84a9e0", "text": "#16283f",
+        "muted": "#546d8c", "accent": "#2f6fd0", "accent2": "#2a9db8",
+        "card": "rgba(244,249,255,225)", "pill": "rgba(244,249,255,225)",
+        "stage1": "#c2d9f7", "stage2": "#e8f1fc", "stage3": "#d3e4fa",
+        "face_bg": "#c0d6f6",
+    }),
+}
+THEME_NAMES = tuple(THEMES)
+THEME_FAMILIES = ("dark", "light")
+# Theme ids removed or renamed in the round-3 rebuild, mapped to
+# their nearest surviving theme.  A config (or profile) storing one
+# of these still resolves — load_config rewrites it to the mapped
+# id, and resolve_theme_name maps it on the fly as well.
+THEME_LEGACY_MAP = {
+    "winter": "snow",        # renamed: the cool white-blue story
+    "spring": "forest",      # spring's fresh green collided with it
+    "summer": "aqua",        # summer's bright cyan collided with it
+    "pastel": "sakura",      # pastel's soft pink collided with it
+    "moon": "dark",          # pale blue-grey, folded into the base
+    "architecture": "nord",  # neutral blue-grey
+    "catppuccin": "plum",    # the mauve/purple family
+}
+# Stored selections that are not concrete themes: "system" follows
+# the OS, the random ones re-pick at every launch.
+THEME_RANDOM_SELECTIONS = ("random", "random_light", "random_dark")
+THEME_SELECTIONS = THEME_NAMES + ("system",) + THEME_RANDOM_SELECTIONS
+
+
+def themes_in_family(family):
+    """Theme names belonging to a family ("dark"/"light"), in
+    definition order."""
+    return [name for name, theme in THEMES.items()
+            if theme["family"] == family]
+
+
+def theme_family(name):
+    """"dark"/"light" family of a theme name (dark when unknown)."""
+    theme = THEMES.get(name)
+    return theme["family"] if theme else "dark"
+
+
+def resolve_theme_name(selection, system_scheme="dark", rng=None):
+    """Resolve a stored theme selection to a concrete THEMES key.
+
+    A preset name resolves to itself.  "random" picks any theme,
+    "random_light" / "random_dark" pick within that family (the app
+    resolves once per launch, so a random selection changes theme
+    every start).  "system" \u2014 and anything unknown \u2014 resolves
+    by the OS scheme ("dark"/"light").  A removed/renamed id
+    (THEME_LEGACY_MAP) resolves to its surviving theme."""
+    selection = THEME_LEGACY_MAP.get(selection, selection)
+    if selection in THEMES:
+        return selection
+    pick = (rng or random).choice
+    if selection == "random":
+        return pick(list(THEMES))
+    if selection == "random_light":
+        return pick(themes_in_family("light"))
+    if selection == "random_dark":
+        return pick(themes_in_family("dark"))
+    return "light" if system_scheme == "light" else "dark"
+
+
+def theme_definition(name):
+    """Palette dict for a theme name, or None when unknown."""
+    theme = THEMES.get(name)
+    return dict(theme["colors"]) if theme else None
+
+
+def theme_scheme(name):
+    """\"dark\"/\"light\" scheme of a theme name (dark when unknown)."""
+    theme = THEMES.get(name)
+    return theme["scheme"] if theme else "dark"
+
+
+# ------------------------------------------------------- custom fonts
+# Per-target font overrides (1.10).  The targets are the appearance
+# size targets; "logo" is the avatar name (rendered with a gradient,
+# so it takes gradient colours instead of a single text colour).
+# An entry is a dict with any of: family (str), size (points, float),
+# bold / italic (bool), color ("#rrggbb"; non-logo targets),
+# gradient_start / gradient_end ("#rrggbb"; logo only).  Anything
+# unset falls back to the size-scale sizing and theme colours, so
+# the out-of-box appearance is unchanged.
+FONT_TARGETS = ("logo", "clock", "weather", "message", "emotion_buttons")
+
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def _clean_hex_color(value):
+    return value.lower() if isinstance(value, str) \
+        and _HEX_COLOR_RE.match(value) else None
+
+
+def normalize_font_entry(entry):
+    """Clean one custom-font entry; None when nothing usable remains."""
+    if not isinstance(entry, dict):
+        return None
+    clean = {}
+    family = entry.get("family")
+    if isinstance(family, str) and family.strip():
+        clean["family"] = family.strip()
+    size = entry.get("size")
+    if isinstance(size, (int, float)) and not isinstance(size, bool) \
+            and 4 <= float(size) <= 200:
+        clean["size"] = float(size)
+    for flag in ("bold", "italic"):
+        if isinstance(entry.get(flag), bool):
+            clean[flag] = entry[flag]
+    color = _clean_hex_color(entry.get("color"))
+    if color:
+        clean["color"] = color
+    for key in ("gradient_start", "gradient_end"):
+        color = _clean_hex_color(entry.get(key))
+        if color:
+            clean[key] = color
+    return clean or None
+
+
+def custom_font(cfg, target):
+    """The normalized custom-font entry for a target, or None."""
+    fonts = (cfg or {}).get("appearance", {}).get("fonts", {})
+    if not isinstance(fonts, dict):
+        return None
+    return normalize_font_entry(fonts.get(target))
+
+
+def font_size_px(entry, base_px, scale=1.0):
+    """Effective pixel size for a target.
+
+    A custom point size wins (converted at 96 dpi, the Qt stylesheet
+    convention); otherwise the size-scale result is used, so the
+    fallback matches the pre-font behaviour exactly."""
+    if entry and entry.get("size"):
+        return max(6, round(entry["size"] * 96.0 / 72.0))
+    return round(base_px * scale)
+
+
+def font_text_color(entry, fallback):
+    """Custom text colour when set, else the theme fallback."""
+    if entry and entry.get("color"):
+        return entry["color"]
+    return fallback
+
+
+# Built-in rendering defaults per font target: the base pixel size
+# the main window lays the target out at (before the appearance
+# size scale), and whether the stock look renders it bold.  These
+# mirror the _font_css call sites in app.py; they are what an
+# untouched target is actually displayed with, so the settings UI
+# can show (and the font picker can start from) the real values
+# instead of a bare 「既定」 (round-3 #27).
+FONT_TARGET_BASE_PX = {"logo": 72, "clock": 64, "weather": 16,
+                       "message": 21, "emotion_buttons": 13}
+FONT_TARGET_DEFAULT_BOLD = {"logo": True}
+
+
+def effective_font(cfg, target, default_family=""):
+    """The font actually in force for a target, fully resolved.
+
+    The stored override (custom_font) laid over the built-in
+    default: family falls back to ``default_family`` (the app's
+    runtime default font family — only Qt knows it, so the caller
+    passes it in), size to the target's base size at the current
+    appearance size scale (converted px -> pt at the same 96 dpi
+    convention font_size_px uses), bold/italic to the stock look.
+    Colour keys pass through from the override only (unset colour
+    = the theme's text colour, reported as None).  ``custom`` says
+    whether any override is stored at all."""
+    entry = custom_font(cfg, target) or {}
+    appearance = (cfg or {}).get("appearance", {})
+    if not isinstance(appearance, dict):
+        appearance = {}
+    sizes = appearance.get("sizes", {})
+    if not isinstance(sizes, dict):
+        sizes = {}
+    scale = SIZE_SCALES.get(sizes.get(target, "medium"), 1.0)
+    base_px = FONT_TARGET_BASE_PX.get(target, 16)
+    if entry.get("size"):
+        size_pt = float(entry["size"])
+    else:
+        size_pt = font_size_px(entry, base_px, scale) * 72.0 / 96.0
+    return {
+        "family": entry.get("family") or default_family,
+        "size": size_pt,
+        "bold": bool(entry.get(
+            "bold", FONT_TARGET_DEFAULT_BOLD.get(target, False))),
+        "italic": bool(entry.get("italic", False)),
+        "color": entry.get("color"),
+        "gradient_start": entry.get("gradient_start"),
+        "gradient_end": entry.get("gradient_end"),
+        "custom": bool(entry),
+    }
+
+
+# ------------------------------------------------- custom font picker
+# The app's own font picker (QFontDialog failed two rounds in a row
+# on the target machine: confirmed picks never reached the settings,
+# and its writing-system/sample behaviour could not be controlled).
+# These helpers hold the picker's data decisions so they stay
+# testable without Qt; the dialog itself lives in app.py and reads
+# the installed families from QFontDatabase.
+
+# Qt writing-system name each app language's fonts are picked from.
+# Languages not listed are Latin-script for font purposes.
+FONT_WRITING_SYSTEMS = {
+    "ja": "Japanese",
+    "ko": "Korean",
+    "zh-CN": "SimplifiedChinese",
+    "zh-TW": "TraditionalChinese",
+}
+
+
+def font_writing_system(language):
+    """Qt writing-system name for an app language code."""
+    return FONT_WRITING_SYSTEMS.get(language or "", "Latin")
+
+
+# One sample sentence per app language, rendered live in the picker
+# so the user sees the chosen font on their own script.
+FONT_SAMPLE_TEXTS = {
+    "ja": "アバターが、あなたの言葉に耳を澄ましています。",
+    "en": "The avatar listens closely to your words.",
+    "zh-CN": "头像正在认真倾听你说的话。",
+    "zh-TW": "頭像正在認真聆聽你說的話。",
+    "ko": "아바타가 당신의 말에 귀를 기울이고 있습니다.",
+    "es": "El avatar escucha atentamente tus palabras.",
+    "fr": "L'avatar écoute attentivement vos paroles.",
+    "de": "Der Avatar hört Ihren Worten aufmerksam zu.",
+    "pt": "O avatar escuta atentamente as suas palavras.",
+    "it": "L'avatar ascolta attentamente le tue parole.",
+}
+
+
+def font_sample_text(language):
+    """Sample sentence for the font picker preview, in the app's
+    language (English when the language has no sample)."""
+    return FONT_SAMPLE_TEXTS.get(language or "",
+                                 FONT_SAMPLE_TEXTS["en"])
+
+
+def font_families_for_display(all_families, system_families,
+                              show_all):
+    """Family names the font picker lists.
+
+    Filtered (the default): only the families supporting the app
+    language's writing system, in the order given.  Show-all: every
+    installed family, with the writing-system families first (so
+    the relevant ones stay at the top) and the rest in their given
+    order; duplicates are dropped either way."""
+    if not show_all:
+        return list(system_families or [])
+    out = []
+    for name in list(system_families or []) + list(all_families or []):
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def _hex_to_rgb(value):
+    return tuple(int(value[i:i + 2], 16) for i in (1, 3, 5))
+
+
+# Avatar-name gradient defaults per scheme (three stops, start/mid/end).
+LOGO_GRADIENT_DEFAULTS = {
+    "dark": [(242, 167, 216), (201, 184, 255), (79, 216, 232)],
+    "light": [(214, 90, 170), (101, 88, 211), (8, 127, 150)],
+}
+
+
+def frame_step_color(accent, accent2, t, period=1.25):
+    """Border colour for the avatar frame's activity effect.
+
+    While the avatar is thinking / speaking (or an animation is
+    playing under the animation treatment), the frame colour does
+    not drift: it switches in discrete steps, one step per
+    ``period`` seconds, so the change is obvious at a glance.  The
+    steps are hues rotated from the theme's two accent colours
+    (theme-relative, so it sits well with any palette): the two
+    accent hues, then each shifted by a quarter and a half turn.
+    Saturation / value follow the brighter accent, floored so the
+    colour stays clearly visible on any theme.  Pure function of
+    (accent, accent2, t): the same t always yields the same colour,
+    and the colour is constant within a step."""
+    import colorsys
+    def _hsv(value):
+        r, g, b = (channel / 255.0 for channel in _hex_to_rgb(value))
+        return colorsys.rgb_to_hsv(r, g, b)
+    try:
+        h1, s1, v1 = _hsv(accent)
+        h2, s2, v2 = _hsv(accent2)
+    except Exception:
+        return accent
+    sat = min(1.0, max(s1, s2, 0.55))
+    val = min(1.0, max(v1, v2, 0.85))
+    hues = [h1, h2, (h1 + 0.25) % 1.0, (h2 + 0.25) % 1.0,
+            (h1 + 0.5) % 1.0, (h2 + 0.5) % 1.0]
+    step = int(max(0.0, t) // period) % len(hues)
+    r, g, b = colorsys.hsv_to_rgb(hues[step], sat, val)
+    return "#%02x%02x%02x" % (round(r * 255), round(g * 255),
+                              round(b * 255))
+
+
+def logo_gradient_stops(cfg, scheme):
+    """Three (r, g, b) stops for the avatar-name gradient.
+
+    Custom gradient_start/gradient_end (logo font entry) replace the
+    ends, with the middle stop blended from them; unset colours keep
+    the scheme defaults, so the stock look is unchanged."""
+    stops = [tuple(rgb) for rgb in
+             LOGO_GRADIENT_DEFAULTS.get(scheme, LOGO_GRADIENT_DEFAULTS["dark"])]
+    entry = custom_font(cfg, "logo")
+    if entry:
+        if entry.get("gradient_start"):
+            stops[0] = _hex_to_rgb(entry["gradient_start"])
+        if entry.get("gradient_end"):
+            stops[2] = _hex_to_rgb(entry["gradient_end"])
+        if entry.get("gradient_start") or entry.get("gradient_end"):
+            stops[1] = tuple(round((stops[0][k] + stops[2][k]) / 2)
+                             for k in range(3))
+    return stops
+
+
+# ------------------------------------------------- OS boot auto-start
+# Windows logon auto-start via the per-user Run key (HKCU, no admin).
+AUTOSTART_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+AUTOSTART_VALUE_NAME = "YoMuse"
+
+
+# --------------------------------------- Qt standard-dialog locale
+# Qt's own dialogs (QFontDialog, QColorDialog, standard buttons...)
+# do not follow the app's i18n; they use Qt's qtbase translations,
+# chosen by locale name.  Map the app's language setting to the
+# locale name whose qtbase_<locale>.qm the app should load.
+QT_LOCALE_BY_LANGUAGE = {
+    "ja": "ja_JP", "en": "en_US", "zh-CN": "zh_CN", "zh-TW": "zh_TW",
+    "ko": "ko_KR", "es": "es_ES", "fr": "fr_FR", "de": "de_DE",
+    "pt": "pt_PT", "it": "it_IT",
+}
+
+
+def qt_translation_locale(language, system_locale_name=""):
+    """Qt locale name for the app's language setting.
+
+    An explicit app language maps to its canonical Qt locale; the
+    "system" setting (and anything unknown) uses the OS locale
+    name as reported by QLocale.system().name() (e.g. "ja_JP"),
+    falling back to Japanese, the app's source language."""
+    if language in QT_LOCALE_BY_LANGUAGE:
+        return QT_LOCALE_BY_LANGUAGE[language]
+    name = str(system_locale_name or "").strip()
+    return name or "ja_JP"
+
+
+def autostart_command(executable, script_path=None, frozen=False):
+    """The command line stored in the Run key for this app.
+
+    Packaged (frozen): the exe itself.  From source: the interpreter
+    plus the app.py path, both quoted."""
+    if frozen or not script_path:
+        return f'"{executable}"'
+    return f'"{executable}" "{script_path}"'
+
+
+def _autostart_exe_token(value):
+    """First command token of a Run value, normalized for comparison."""
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if value.startswith('"'):
+        end = value.find('"', 1)
+        token = value[1:end] if end > 0 else value.strip('"')
+    else:
+        token = value.split(" ", 1)[0]
+    return token.replace("/", "\\").lower()
+
+
+def autostart_entry_matches(value, command):
+    """True when a stored Run value launches the same executable as
+    ``command`` (i.e. the entry points at this app)."""
+    return bool(value) and \
+        _autostart_exe_token(value) == _autostart_exe_token(command)
+
+
+def autostart_is_on(read_value, command):
+    """Interpret a read Run value: ON iff it exists and is ours."""
+    return autostart_entry_matches(read_value, command)
+
+
+def _default_registry():
+    import winreg  # Windows only; callers guard the platform
+    return winreg
+
+
+def autostart_read(registry=None):
+    """Current YoMuse Run value, or None (missing / not Windows)."""
+    if sys.platform != "win32":
+        return None
+    reg = registry or _default_registry()
+    try:
+        with reg.OpenKey(reg.HKEY_CURRENT_USER, AUTOSTART_RUN_KEY) as key:
+            value, _kind = reg.QueryValueEx(key, AUTOSTART_VALUE_NAME)
+            return value
+    except OSError:
+        return None
+
+
+def autostart_write(command, registry=None):
+    """Write the YoMuse Run value.  No-op off Windows."""
+    if sys.platform != "win32":
+        return False
+    reg = registry or _default_registry()
+    with reg.CreateKey(reg.HKEY_CURRENT_USER, AUTOSTART_RUN_KEY) as key:
+        reg.SetValueEx(key, AUTOSTART_VALUE_NAME, 0, reg.REG_SZ, command)
+    return True
+
+
+def autostart_remove(registry=None):
+    """Remove the YoMuse Run value if present.  No-op off Windows."""
+    if sys.platform != "win32":
+        return False
+    reg = registry or _default_registry()
+    try:
+        with reg.OpenKey(reg.HKEY_CURRENT_USER, AUTOSTART_RUN_KEY,
+                         0, reg.KEY_SET_VALUE) as key:
+            reg.DeleteValue(key, AUTOSTART_VALUE_NAME)
+    except OSError:
+        return False
+    return True
+
 DEFAULT_CONFIG = {
     "avatar_name": "",
     "window_title": "",
@@ -81,6 +667,7 @@ DEFAULT_CONFIG = {
     },
     "apps": [],                # [{name,path,args,workdir,delay,minimized,close_on_exit,enabled,health_port}]
     "emotion_images": {},      # emotion -> [paths]
+    "state_image_form": {},    # state slot -> auto|still|animation
     "chat_base_emotions": {},  # chat_id -> {label, emotion}
     "base_emotion": "neutral",
     "emotion_detection": True,
@@ -93,13 +680,14 @@ DEFAULT_CONFIG = {
                                "zigzag", "edge_scan"]},
     "transition": {"effects": ["crossfade"], "duration_ms": 200},
     "appearance": {
-        "theme": "system",  # dark | light | system
+        "theme": "system",  # preset name | system | random(_light/_dark)
         "show": {"logo": True, "clock": True, "date": True,
                  "weather": True, "message": True, "status": True,
                  "emotion_buttons": True, "settings_buttons": True},
         "sizes": {"logo": "medium", "clock": "medium",
                   "weather": "medium", "message": "medium",
                   "emotion_buttons": "medium"},
+        "fonts": {},               # target -> custom font entry (FONT_TARGETS)
     },
     "close_to_tray": True,
     "autostart_os": False,
@@ -130,12 +718,18 @@ DEFAULT_CONFIG = {
     # free interval/count settings below when a config predates them
     "lines_interval_value": 7,
     "lines_interval_unit": "days",   # hours | days
-    "lines_count": 10,               # lines per recurring post, 1..10
+    "lines_count": 10,               # lines per recurring post, 3..10
     "lines_mode": "public",          # private | public | mix
     "lines_max": 200,                # cap on unlocked one-liners
     "active_profile": None,          # profile the settings last matched
     "active_profile_hash": None,     # config_hash at that moment
     "lines_prompt_generated_with": None,  # snapshot for mismatch detection
+    "lines_chat": None,        # registered one-liner chat {chat_id, title, url}
+    "lines_monitor_enabled": False,  # ひとこと監視モニター (opt-in)
+    "lines_monitor_anchor_at": None,  # legacy key (nothing writes it
+    # any more; kept so existing configs and profile hashes are
+    # unchanged — it is in _PROFILE_VOLATILE_KEYS)
+    "lines_monitor_geometry": None,  # monitor window normal rect {x,y,w,h}
     "first_run_done": False,
 }
 
@@ -177,6 +771,17 @@ def load_config(path=None):
     # migrations
     if cfg.pop("nsfw_enabled", False):
         cfg["extra_enabled"] = True
+    # State-image display form (1.10): the per-slot bool
+    # state_image_flow becomes the 3-way state_image_form.  Legacy
+    # True meant 流す (play as-is) -> "animation"; False meant
+    # 現在の形 -> "auto" (the per-image decision is the new default).
+    # An explicit state_image_form entry always wins.
+    legacy_flow = cfg.pop("state_image_flow", None)
+    if isinstance(legacy_flow, dict):
+        form = cfg.setdefault("state_image_form", {})
+        if isinstance(form, dict):
+            for slot, flow in legacy_flow.items():
+                form.setdefault(slot, "animation" if flow else "auto")
     if cfg.get("image_fit") == "cover":
         cfg["image_fit"] = "pan_scan"
     elif cfg.get("image_fit") == "contain":
@@ -185,8 +790,8 @@ def load_config(path=None):
     # One-liner posting schedule (1.04): free interval/count settings
     # replace the weekly20/daily10 presets.  A config that only has
     # the legacy preset keeps its cadence (weekly20 -> every 7 days,
-    # daily10 -> every day; the per-post count is clamped to the new
-    # 1..10 range, so both presets land on 10).
+    # daily10 -> every day; the per-post count is clamped to the
+    # 3..10 range, so both presets land on 10).
     if "lines_interval_value" not in user and \
             "lines_interval_unit" not in user:
         legacy = {"weekly20": (7, "days"), "daily10": (1, "days")}
@@ -196,7 +801,22 @@ def load_config(path=None):
         cfg["lines_interval_unit"] = unit
     if "lines_count" not in user:
         preset = FREQUENCY_PRESETS.get(cfg.get("lines_frequency"), {})
-        cfg["lines_count"] = max(1, min(10, int(preset.get("count", 10))))
+        cfg["lines_count"] = max(3, min(10, int(preset.get("count", 10))))
+    # Per-post count floor (1.10): the minimum is 3 — with only one
+    # or two lines per post the generator fell back to the same set
+    # phrase every time.  A stored 1 or 2 is raised to 3.
+    try:
+        cfg["lines_count"] = max(3, min(10, int(cfg.get("lines_count", 10))))
+    except (TypeError, ValueError):
+        cfg["lines_count"] = 10
+
+    # Monitor window geometry (1.10): the app remembers the
+    # one-liner monitor window's normal-state rectangle itself
+    # (Chromium's own --app placement loses the size under the
+    # minimize-at-launch / close-while-minimized cycle).  Anything
+    # unusable is dropped, leaving Chromium's placement in charge.
+    cfg["lines_monitor_geometry"] = normalize_monitor_geometry(
+        cfg.get("lines_monitor_geometry"))
 
     # Avatar motion: breathing is the fresh-install default. Existing
     # configs that explicitly enabled Ken Burns keep it; explicitly
@@ -230,7 +850,14 @@ def load_config(path=None):
     transition.pop("effect", None)
 
     appearance = cfg.setdefault("appearance", {})
-    if appearance.get("theme") not in ("dark", "light", "system"):
+    # Theme (1.10): named presets plus the "system" / random
+    # selections.  The old dark/light values are preset names now,
+    # so existing settings carry over with no appearance change.
+    # Ids removed/renamed in the round-3 rebuild are rewritten to
+    # their surviving theme (THEME_LEGACY_MAP) before validation.
+    if appearance.get("theme") in THEME_LEGACY_MAP:
+        appearance["theme"] = THEME_LEGACY_MAP[appearance["theme"]]
+    if appearance.get("theme") not in THEME_SELECTIONS:
         appearance["theme"] = "system"
     show = appearance.setdefault("show", {})
     for key in DEFAULT_CONFIG["appearance"]["show"]:
@@ -239,6 +866,14 @@ def load_config(path=None):
     for key in DEFAULT_CONFIG["appearance"]["sizes"]:
         if sizes.get(key) not in SIZE_SCALES:
             sizes[key] = "medium"
+    raw_fonts = appearance.get("fonts")
+    fonts = {}
+    if isinstance(raw_fonts, dict):
+        for target in FONT_TARGETS:
+            entry = normalize_font_entry(raw_fonts.get(target))
+            if entry:
+                fonts[target] = entry
+    appearance["fonts"] = fonts
 
     # Voice: old flat schema described the Muse side only. The user
     # side starts from the same engine so manual reading works too.
@@ -353,7 +988,7 @@ def _repair_duplicate_ids(lines):
     return lines
 
 
-def normalize_line(raw, extra_enabled=False):
+def normalize_line(raw, extra_enabled=False, allowed_emotions=None):
     """Validate one incoming line dict; return normalized or None.
 
     Normalized shape: id / text / emotion / category / conditions
@@ -388,7 +1023,14 @@ def normalize_line(raw, extra_enabled=False):
     if not text or len(text) > 200:
         return None
     emotion = raw.get("emotion", "neutral")
-    allowed = EMOTIONS + (EXTRA_EMOTIONS if extra_enabled else [])
+    if allowed_emotions is not None:
+        # The effective enabled set (enabled_emotions): a line
+        # tagged with an emotion outside it — e.g. one the user has
+        # since disabled — falls back to neutral, exactly like an
+        # unknown emotion.
+        allowed = list(allowed_emotions)
+    else:
+        allowed = EMOTIONS + (EXTRA_EMOTIONS if extra_enabled else [])
     if emotion not in allowed:
         emotion = "neutral"
     scene = raw.get("scene", "any")
@@ -454,7 +1096,7 @@ def lines_schedule(cfg):
     Returns {"value": int, "unit": "hours"|"days", "count": int}.
     Configs that only carry the legacy lines_frequency preset are
     migrated (weekly20 -> 7 days, daily10 -> 1 day, count clamped
-    to 1..10), matching the load_config migration.
+    to 3..10), matching the load_config migration.
     """
     cfg = cfg or {}
     legacy = {"weekly20": (7, "days"), "daily10": (1, "days")}
@@ -470,12 +1112,265 @@ def lines_schedule(cfg):
     except (TypeError, ValueError):
         count = 10
     return {"value": value, "unit": unit,
-            "count": max(1, min(10, count))}
+            "count": max(3, min(10, count))}
 
 
 def lines_mode(cfg):
     mode = (cfg or {}).get("lines_mode", "public")
     return mode if mode in LINE_MODES else "public"
+
+
+def lines_posting_interval_sec(cfg):
+    """The recurring-post interval in seconds (from lines_schedule)."""
+    schedule = lines_schedule(cfg)
+    return schedule["value"] * (3600 if schedule["unit"] == "hours"
+                                else 86400)
+
+
+def lines_sync_payload(cfg):
+    """Settings-sync payload for the extension's one-liner side chat.
+
+    Carries the registered lines chat id (the extension treats that
+    chat as sync-only: no avatar state, no auto-read, marker posts
+    still forwarded) and the monitor heartbeat period. The
+    ひとこと監視モニター window is launched by the app itself, so
+    no URL needs to reach the extension."""
+    chat = (cfg or {}).get("lines_chat") or {}
+    return {"chat_id": chat.get("chat_id") or None,
+            "heartbeat_sec": lines_posting_interval_sec(cfg)}
+
+
+def lines_monitor_should_launch(cfg, launched_url=None):
+    """Whether an explicit trigger (app startup, settings apply /
+    save, a registration change) should open the
+    ひとこと監視モニター window: only while the monitor is enabled
+    and a lines chat with a URL is registered, and that URL has not
+    been launched yet this app session. Turning the monitor off
+    never launches, and re-registering a different chat launches the
+    new one. There is deliberately no liveness input: a window the
+    user closed stays closed until the next app start, when this
+    same trigger launches it again."""
+    if not cfg or not cfg.get("lines_monitor_enabled", False):
+        return False
+    chat = cfg.get("lines_chat") or {}
+    url = chat.get("url") or ""
+    if not url:
+        return False
+    return url != launched_url
+
+
+# Smallest edge (px) a window must have on both axes to count as a
+# real browser window for the monitor launch watcher; Chromium's
+# permission bubbles and other small fry fall below it.
+MONITOR_WINDOW_MIN_EDGE = 300
+
+
+def monitor_window_candidate_decision(hwnd, *, title, class_name,
+                                      width, height, before, excluded,
+                                      now, accept_after):
+    """Judge one window seen by the monitor launch watcher.
+
+    The watcher scans the visible top-level windows after launching
+    the monitor's --app window and must pick out exactly that new
+    window to minimize. A window's title can never be the identity
+    key — every Muse page shares the same title — so identity is
+    purely circumstantial: the window appeared after the pre-launch
+    snapshot (`before`), it is not the main chat window (`excluded`,
+    consulted live because that handle may arrive mid-scan), it is
+    a Chromium window, and it is big enough to be a real browser
+    window. Returns:
+
+    - "reject": this window can never be the monitor window
+      (already in the snapshot, the chat window, not Chromium, or
+      too small);
+    - "wait": it might become acceptable on a later scan — its
+      title is still its URL (the page is still loading, so the
+      window may yet turn out to be something else), or it is a
+      clean new window but the post-launch grace period
+      (`accept_after`, an absolute timestamp) has not elapsed, so
+      an early transient window is not seized by mistake;
+    - "accept": a clean new window once the grace has elapsed.
+    """
+    if hwnd in (before or ()) or hwnd in (excluded or ()):
+        return "reject"
+    if not (class_name or "").startswith("Chrome_WidgetWin"):
+        return "reject"
+    if width < MONITOR_WINDOW_MIN_EDGE \
+            or height < MONITOR_WINDOW_MIN_EDGE:
+        return "reject"
+    if window_title_is_transient(title):
+        return "wait"
+    if now < accept_after:
+        return "wait"
+    return "accept"
+
+
+def exit_window_close_set(chat_hwnd=None, monitor_hwnd=None,
+                          chat_close_enabled=True,
+                          monitor_enabled=False, monitor_launched=False):
+    """Which app-opened browser windows to close when the app exits.
+
+    Returns an ordered list of (role, hwnd): the main chat window
+    first — only when 「終了時にチャット窓も閉じる」 is on — then
+    the one-liner monitor window, only while the monitor is enabled
+    and its window was launched by this app session. The two handles
+    are tracked separately; a handle is closed at most once, so if
+    the two ever collide the window is closed under the first role
+    that claims it. Falsy handles are dropped: a window the user
+    already closed simply is not there to close."""
+    targets = []
+    seen = set()
+    if chat_close_enabled and chat_hwnd:
+        targets.append(("chat", chat_hwnd))
+        seen.add(chat_hwnd)
+    if monitor_enabled and monitor_launched and monitor_hwnd \
+            and monitor_hwnd not in seen:
+        targets.append(("monitor", monitor_hwnd))
+    return targets
+
+
+def minimize_target_windows(windows, root_pid, child_pids=()):
+    """Which enumerated windows the companion-app minimize watcher
+    may minimize.
+
+    `windows` is an iterable of (hwnd, pid) pairs for visible
+    top-level windows. A window is a target when its owning process
+    is the launched process (`root_pid`) or one of its known
+    descendants (`child_pids`): some apps ignore the STARTUPINFO
+    show-window hint, and launcher stubs hand off to a child process
+    that owns the real window. Identification is by process id
+    only, never by title, so YoMuse's own windows and the
+    chat/monitor browser windows are never targets. Returns the
+    target hwnds in enumeration order, de-duplicated. A falsy
+    root_pid matches nothing."""
+    wanted = {root_pid} | set(child_pids or ())
+    wanted.discard(None)
+    wanted.discard(0)
+    if not wanted:
+        return []
+    targets = []
+    seen = set()
+    for hwnd, pid in windows:
+        if pid in wanted and hwnd not in seen:
+            seen.add(hwnd)
+            targets.append(hwnd)
+    return targets
+
+
+_HOST_TITLE_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}([/:?#]|$)")
+
+
+def window_title_is_transient(title):
+    """True while a browser window's title is still its address.
+
+    A freshly opened Chromium app window shows the URL (or the
+    bare host) as its title until the page sets its own; only then
+    does the title become the page/chat title the window watchers
+    match on. A URL title is doubly treacherous for the chat
+    watcher: the host ("muse.ai") contains "muse", so a still-
+    loading one-liner monitor window passes the chat title
+    heuristic, yet the URL never contains the monitor chat's
+    title, so the monitor cannot be avoided by title until its
+    title settles. Watchers therefore never match or classify a
+    transient title — they keep waiting for the settled one (the
+    title is re-read on every scan, so nothing is lost)."""
+    if not title:
+        return False
+    if "://" in title:
+        return True
+    return bool(_HOST_TITLE_RE.match(title))
+
+
+# How long the one-liner monitor launch waits for the main chat
+# window to be captured before going ahead anyway (seconds).  It
+# exceeds the chat watcher's own search deadline (15 s), so by the
+# time a deferred monitor launch fires, the watcher has either
+# captured the chat window or given up — the two windows can no
+# longer be confused for each other.
+MONITOR_LAUNCH_CHAT_TIMEOUT = 20.0
+
+
+def monitor_launch_decision(chat_capture_pending, chat_deadline, now):
+    """Whether the one-liner monitor window may launch now.
+
+    The chat and monitor windows are both Chromium app windows with
+    (initially) near-identical titles, so launching them back to
+    back made their watchers race: the monitor window could be
+    placed at the chat window's remembered geometry and the chat
+    window itself never captured.  The launches are therefore
+    serialised: while the main chat window's capture is pending
+    (and its deadline has not passed), a monitor launch defers;
+    once the chat window is captured — or the deadline passes, so
+    a missing capture can never block the monitor forever — it
+    proceeds.  Returns "defer" or "launch"."""
+    if chat_capture_pending and now < chat_deadline:
+        return "defer"
+    return "launch"
+
+
+def normalize_monitor_geometry(raw):
+    """Clean a stored monitor-window rectangle {x, y, w, h}, or None.
+
+    The rectangle is the monitor window's NORMAL-state bounds (the
+    Win32 rcNormalPosition), captured while the window may be
+    minimized, so it always describes where the window appears when
+    restored — a minimized capture cannot poison it with the
+    minimized position.  Non-numeric fields or sizes/positions
+    outside a sane range make the whole value unusable: the app
+    then leaves Chromium's own placement alone instead of restoring
+    garbage."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        x, y = float(raw["x"]), float(raw["y"])
+        w, h = float(raw["w"]), float(raw["h"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (100 <= w <= 10000 and 100 <= h <= 10000):
+        return None
+    if not (-10000 <= x <= 10000 and -10000 <= y <= 10000):
+        return None
+    return {"x": int(round(x)), "y": int(round(y)),
+            "w": int(round(w)), "h": int(round(h))}
+
+
+def monitor_geometry_changed(saved, current, tolerance=2):
+    """Whether a freshly read monitor rectangle should replace the
+    stored one.  `current` is normalized first: an unreadable
+    current value never overwrites a stored one, and the first
+    readable value always counts as a change.  Differences within
+    `tolerance` pixels (DPI rounding between captures) do not."""
+    current = normalize_monitor_geometry(current)
+    if current is None:
+        return False
+    saved = normalize_monitor_geometry(saved)
+    if saved is None:
+        return True
+    return any(abs(current[key] - saved[key]) > tolerance
+               for key in ("x", "y", "w", "h"))
+
+
+def monitor_launch_args(geometry):
+    """Chromium command-line arguments that open an --app window
+    at the remembered monitor rectangle, or [] when there is no
+    usable rectangle.
+
+    Round-3 #23: the saved rectangle WAS being captured (the real
+    config held it), but the launch-time MoveWindow restore lost
+    the race — Chromium applies its own saved --app bounds during
+    page load, after the restore's verify loop had finished and
+    the window had already been minimized, overwriting the normal
+    position the restore had set.  Opening the window at the
+    remembered size/position from the start makes Chromium's own
+    placement agree with ours; the app-side restore (plus a
+    post-settle re-check of rcNormalPosition) stays as the second
+    line of defence."""
+    geometry = normalize_monitor_geometry(geometry)
+    if geometry is None:
+        return []
+    return ["--window-position=%d,%d" % (geometry["x"], geometry["y"]),
+            "--window-size=%d,%d" % (geometry["w"], geometry["h"])]
 
 
 # One-liner library/posting settings shared by every settings
@@ -604,7 +1499,8 @@ def delete_profile(name, base=None):
 _PROFILE_VOLATILE_KEYS = ("active_profile", "active_profile_hash",
                           "geometry", "update_last_check",
                           "update_dismissed_version",
-                          "lines_last_received_at")
+                          "lines_last_received_at",
+                          "lines_monitor_anchor_at")
 
 
 def config_hash(cfg):
@@ -648,9 +1544,17 @@ def current_profile_name(cfg):
 class LinesStore:
     """Hitokoto lines with lock protection and shuffle-bag picking."""
 
-    def __init__(self, path=None, extra_enabled=False, max_lines=None):
+    def __init__(self, path=None, extra_enabled=False, max_lines=None,
+                 allowed_emotions=None):
         self.path = Path(path) if path else HERE / "lines.json"
         self.extra_enabled = extra_enabled
+        # The effective enabled emotion set (core.enabled_emotions)
+        # the receiver validates against; None keeps the legacy
+        # extra_enabled behaviour.  The app refreshes this whenever
+        # the emotion settings change.
+        self.allowed_emotions = (list(allowed_emotions)
+                                 if allowed_emotions is not None
+                                 else None)
         try:
             self.max_lines = int(max_lines)
         except (TypeError, ValueError):
@@ -661,12 +1565,17 @@ class LinesStore:
             data = load_json(HERE / "lines.default.json",
                              {"version": 1, "lines": []})
         self.lines = _repair_duplicate_ids(
-            [l for l in (normalize_line(x, extra_enabled)
+            [l for l in (self._normalize(x)
                          for x in data.get("lines", [])) if l])
         self.seen_hashes = list(data.get("seen_hashes", []))
         self._bag = []
         self._bag_cycle = set()
         self._last_id = None
+
+    def _normalize(self, raw):
+        return normalize_line(
+            raw, self.extra_enabled,
+            allowed_emotions=getattr(self, "allowed_emotions", None))
 
     def save(self):
         save_json(self.path, {"version": 1, "lines": self.lines,
@@ -703,7 +1612,7 @@ class LinesStore:
         return removed
 
     def add(self, raw):
-        line = normalize_line(raw, self.extra_enabled)
+        line = self._normalize(raw)
         if not line:
             return None
         if any(l["text"] == line["text"] for l in self.lines):
@@ -749,7 +1658,7 @@ class LinesStore:
                         and "conditions" not in raw
                         and "scene" not in raw):
                     merged["conditions"], merged["scene"] = [], "any"
-                new = normalize_line(merged, self.extra_enabled)
+                new = self._normalize(merged)
                 if not new:
                     return False
                 new["locked"] = l["locked"]
@@ -786,7 +1695,7 @@ class LinesStore:
                         "trimmed": 0, "already_seen": True}
             self.seen_hashes.append(source_hash)
         """Import with lock protection. Returns report dict."""
-        incoming = [l for l in (normalize_line(x, self.extra_enabled)
+        incoming = [l for l in (self._normalize(x)
                                 for x in raw_list) if l]
         locked_texts = {l["text"] for l in self.lines if l["locked"]}
         report = {"added": 0, "skipped_duplicate": 0,
@@ -1210,9 +2119,14 @@ def _prompt_language(cfg):
     return language if language in LANGUAGE_NAMES else "ja"
 
 
-def _emotion_id_list(extra_enabled):
-    ids = EMOTIONS + (EXTRA_EMOTIONS if extra_enabled else [])
-    return " / ".join(ids)
+def _emotion_id_list(cfg):
+    """The emotion list baked into the posting prompts: the
+    EFFECTIVE enabled set (enabled_emotions) — the standard five,
+    the Extra master switch, and the per-emotion enable flags all
+    applied.  What the prompt lists is exactly what the app can
+    use, so enabling one more emotion changes the list (and the
+    snapshot below notices)."""
+    return " / ".join(enabled_emotions(cfg))
 
 
 def _interval_text(schedule, language):
@@ -1310,7 +2224,7 @@ def definition_prompt(cfg):
     language = _prompt_language(cfg)
     interval = _interval_text(schedule, language)
     count = schedule["count"]
-    emotions = _emotion_id_list(cfg.get('extra_enabled', False))
+    emotions = _emotion_id_list(cfg)
     if language != "ja":
         return f"""This chat is for YoMuse Home (an avatar display app).
 Please regularly create and post one-line messages for the avatar "{cfg['avatar_name']}".
@@ -1363,15 +2277,18 @@ def change_prompt(cfg):
     language = _prompt_language(cfg)
     interval = _interval_text(schedule, language)
     count = schedule["count"]
+    emotions = _emotion_id_list(cfg)
     if language != "ja":
         return f"""Please change the recurring YoMuse Home posts.
 Frequency: every {interval} / Count: {count} lines each time / Mode: {lines_mode(cfg)}
 Keep the same post format and rules (JSON lines with text / emotion / category / conditions / scope, posted directly as chat text).
+- emotion must be one of: {emotions}
 {_mode_rule(cfg, language)}
 After changing it, post one test message."""
     return f"""YoMuse Home 連携の定期投稿を変更してください。
 頻度: {interval}ごと / 件数: 1回に{count}件 / モード: {lines_mode(cfg)}
 投稿形式とルールは今まで通りです（text / emotion / category / conditions / scope のJSONを、チャットへ直接投稿）。
+- emotion は次のいずれか: {emotions}
 {_mode_rule(cfg, language)}
 変更が終わったらテスト投稿を1回してください。"""
 
@@ -1388,7 +2305,7 @@ def download_prompt(cfg):
     schedule = lines_schedule(cfg)
     language = _prompt_language(cfg)
     count = schedule["count"]
-    emotions = _emotion_id_list(cfg.get('extra_enabled', False))
+    emotions = _emotion_id_list(cfg)
     if language != "ja":
         return f"""Please create {count} one-line messages for the avatar "{cfg['avatar_name']}"
 and make them available as a downloadable JSON file (lines.json).
@@ -1417,7 +2334,7 @@ JSONファイル（lines.json）としてダウンロードできるようにし
 def initial_lines_prompt(cfg):
     language = _prompt_language(cfg)
     name = cfg.get("avatar_name") or ("アバター" if language == "ja" else "Avatar")
-    emotions = _emotion_id_list(cfg.get('extra_enabled', False))
+    emotions = _emotion_id_list(cfg)
     if language != "ja":
         return f"""This is the initial one-line setup for a YoMuse Home avatar.
 Please create 20 one-line messages to display on the gadget for the avatar "{name}" now.
@@ -1526,14 +2443,46 @@ def prompt_snapshot(cfg):
             "lines_count": schedule["count"],
             "lines_mode": lines_mode(cfg),
             "avatar_name": cfg.get("avatar_name"),
-            "extra_enabled": bool(cfg.get("extra_enabled"))}
+            "extra_enabled": bool(cfg.get("extra_enabled")),
+            # The effective enabled emotion set baked into the
+            # prompt's emotion list (1.10).  Older snapshots do not
+            # have this key; the comparisons below only look at the
+            # keys a snapshot actually carries, so they stay sane.
+            "emotions": enabled_emotions(cfg)}
 
 
 def prompt_mismatch(cfg):
     snap = cfg.get("lines_prompt_generated_with")
     if not snap:
         return False
-    return snap != prompt_snapshot(cfg)
+    current = prompt_snapshot(cfg)
+    # Compare key by key over the keys the snapshot carries: a
+    # snapshot recorded before a key existed must not mismatch
+    # forever just because the key is missing from it.
+    return any(key in current and snap[key] != current[key]
+               for key in snap)
+
+
+def prompt_emotion_mismatch(cfg):
+    """True when the emotion set recorded at prompt-issue time differs
+    from the current effective set.  The prompt's emotion list is
+    baked in at issue time, so the posting chat keeps using the old
+    set until it is re-registered with the change prompt.
+
+    Snapshots recorded with the effective set (1.10+) compare sets,
+    so enabling or disabling a single emotion (Extra master switch
+    or one emotion_enabled flag) is a difference.  Older snapshots
+    carry only the Extra master switch and compare that.  Snapshots
+    with neither key (never recorded) do not count.
+    """
+    snap = cfg.get("lines_prompt_generated_with")
+    if not snap:
+        return False
+    if isinstance(snap.get("emotions"), list):
+        return set(snap["emotions"]) != set(enabled_emotions(cfg))
+    if "extra_enabled" in snap:
+        return bool(snap["extra_enabled"]) != bool(cfg.get("extra_enabled"))
+    return False
 
 
 # ------------------------------------------------------- emotion images
@@ -1552,6 +2501,100 @@ def ensure_image_folders(extra_enabled=False):
                 + (EXTRA_EMOTIONS if extra_enabled else []))
     for emotion in emotions:
         image_dir(emotion).mkdir(parents=True, exist_ok=True)
+
+
+def image_slot_list(cfg):
+    """Ordered image slots for the settings image tab: the standard
+    face, the state slots (thinking/speaking), then every emotion in
+    scope (Extra included only when enabled)."""
+    emotions = EMOTIONS + (EXTRA_EMOTIONS if (cfg or {}).get(
+        "extra_enabled") else [])
+    return (["neutral"] + list(STATE_IMAGE_STATES)
+            + [e for e in emotions if e != "neutral"])
+
+
+STATE_IMAGE_FORMS = ("auto", "still", "animation")
+
+
+def state_image_form(cfg, state):
+    """Display form of an image slot: "auto" (the default — decided
+    per image: stills get the motion effects, animations play
+    as-is), "still" （静止画用効果 — force the motion treatment) or
+    "animation" （アニメーション用効果 — force play-as-is).
+
+    A legacy state_image_flow bool is honoured when no form is
+    recorded for the slot: True -> "animation", False -> "auto",
+    matching the load_config migration."""
+    cfg = cfg or {}
+    form = ((cfg.get("state_image_form") or {}).get(state))
+    if form in STATE_IMAGE_FORMS:
+        return form
+    legacy = ((cfg.get("state_image_flow") or {}).get(state))
+    if legacy is not None:
+        return "animation" if legacy else "auto"
+    return "auto"
+
+
+def pick_state_image(paths, current):
+    """Pick a state slot's next image from ``paths``.
+
+    Always a random re-pick, excluding ``current`` when there is a
+    choice, so consecutive cycles visibly differ.  A single registered
+    image simply loops.  (A legacy ``state_image_rotation`` value in an
+    old config is ignored: rotation is no longer configurable.)"""
+    if not paths:
+        return None
+    if len(paths) == 1:
+        return paths[0]
+    choices = [p for p in paths if p != current] or list(paths)
+    return random.choice(choices)
+
+
+def image_path_is_animated(path):
+    """Whether a path names an animated-image format (GIF/WebP).
+
+    The extension-level proxy the face canvas also applies before
+    opening a QMovie.  A single-frame file in one of these formats
+    still reports True; that is harmless for the switch decision,
+    because a crossfade between stills is the normal face-change
+    look anyway."""
+    if not path:
+        return False
+    return str(path).lower().endswith((".gif", ".webp"))
+
+
+def state_slot_switch_instant(form, next_path):
+    """Whether switching a state slot's image must be instant.
+
+    A switch that will play under the animation treatment — the
+    form forces it (「アニメーション用効果」), or 「自動」 meets
+    an animated image — fades (see state_slot_switch_mode).  Under
+    the still treatment (「静止画用効果」, or 「自動」 meeting a
+    still) the switch degrades to instant, as state-slot switches
+    always were before the crossfade fix."""
+    if form == "animation":
+        return False
+    if form == "still":
+        return True
+    return not image_path_is_animated(next_path)
+
+
+def state_slot_switch_mode(form, next_path):
+    """How a state slot's image switch plays: "fade" or "instant".
+
+    "fade" is the slot's DEDICATED crossfade (round-3 #22): a
+    plain 500 ms alpha blend between the outgoing and incoming
+    animations, run by the canvas's fade overlay — never the
+    configured general transition effect (切替エフェクト) or its
+    duration, which belong to face/emotion changes.  Routing the
+    round-2 fix through the general transition machinery made the
+    speaking slot wipe/zoom/grid whenever the user had those
+    effects enabled, which is exactly what J reported.  At a loop
+    wrap the same fade carries the slot to its next pick — the
+    same image (the fade then hides the loop seam) or a different
+    one (a switch) — one mechanism for both cases."""
+    return "instant" if state_slot_switch_instant(form, next_path) \
+        else "fade"
 
 
 def emotion_image_paths(cfg, emotion):
