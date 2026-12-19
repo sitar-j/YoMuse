@@ -5,6 +5,7 @@ boot auto-start helpers.
 The registry tests use a fake registry object and a patched
 sys.platform — the real registry is never touched.
 """
+import random
 import sys
 import unittest
 from pathlib import Path
@@ -36,10 +37,61 @@ class ThemeTests(unittest.TestCase):
             self.assertIn(theme["scheme"], ("dark", "light"), name)
 
     def test_preset_count_and_names(self):
-        self.assertGreaterEqual(len(core.THEMES), 4)
-        self.assertLessEqual(len(core.THEMES), 5)
-        for name in ("dark", "light", "neon", "pastel", "sunset"):
+        # Roughly ten presets per family (1.10 expansion).
+        self.assertEqual(len(core.themes_in_family("dark")), 10)
+        self.assertEqual(len(core.themes_in_family("light")), 10)
+        for name in ("dark", "light", "neon", "pastel", "sunset",
+                     "moon", "architecture", "catppuccin", "nord",
+                     "spring", "summer", "autumn", "winter",
+                     "aqua", "forest"):
             self.assertIn(name, core.THEMES)
+
+    def test_every_theme_has_a_family_matching_its_scheme(self):
+        for name, theme in core.THEMES.items():
+            self.assertEqual(theme["family"], theme["scheme"], name)
+            self.assertIn(theme["family"], core.THEME_FAMILIES, name)
+
+    def test_dark_themes_are_tinted_not_pure_black(self):
+        # Dark panels always carry a hue: never pure black, never
+        # an untinted grey, on the main surfaces.
+        for name in core.themes_in_family("dark"):
+            colors = core.THEMES[name]["colors"]
+            for role in ("bg", "surface", "face_bg"):
+                value = colors[role]
+                self.assertNotEqual(value, "#000000", (name, role))
+                rgb = [int(value[i:i + 2], 16) for i in (1, 3, 5)]
+                self.assertGreaterEqual(
+                    max(rgb) - min(rgb), 4, (name, role, value))
+
+    def test_resolve_theme_name(self):
+        rng = random.Random(42)
+        self.assertEqual(core.resolve_theme_name("neon"), "neon")
+        self.assertEqual(
+            core.resolve_theme_name("system", "light"), "light")
+        self.assertEqual(
+            core.resolve_theme_name("system", "dark"), "dark")
+        self.assertEqual(
+            core.resolve_theme_name("bogus", "light"), "light")
+        for _ in range(30):
+            self.assertIn(core.resolve_theme_name("random", rng=rng),
+                          core.THEMES)
+            self.assertIn(
+                core.theme_family(
+                    core.resolve_theme_name("random_light", rng=rng)),
+                ("light",))
+            self.assertIn(
+                core.theme_family(
+                    core.resolve_theme_name("random_dark", rng=rng)),
+                ("dark",))
+
+    def test_load_config_accepts_random_selections(self):
+        for selection in ("random", "random_light", "random_dark",
+                          "catppuccin"):
+            with mock.patch.object(
+                    core, "load_json",
+                    return_value={"appearance": {"theme": selection}}):
+                self.assertEqual(
+                    core.load_config()["appearance"]["theme"], selection)
 
     def test_dark_light_match_the_pre_theme_palettes(self):
         # Existing users must see no change: the dark/light presets
@@ -239,6 +291,83 @@ class AutostartTests(unittest.TestCase):
         self.assertFalse(core.autostart_write("x", registry))
         self.assertFalse(core.autostart_remove(registry))
         self.assertEqual(registry.values, {})
+
+
+class MonitorLaunchGateTests(unittest.TestCase):
+    """#1: the monitor launch defers only while a chat capture is
+    genuinely pending inside its deadline."""
+
+    def test_no_capture_pending_launches(self):
+        self.assertEqual(
+            core.monitor_launch_decision(False, 0.0, 100.0), "launch")
+
+    def test_pending_within_deadline_defers(self):
+        self.assertEqual(
+            core.monitor_launch_decision(True, 200.0, 100.0), "defer")
+
+    def test_pending_past_deadline_launches(self):
+        self.assertEqual(
+            core.monitor_launch_decision(True, 200.0, 200.0), "launch")
+        self.assertEqual(
+            core.monitor_launch_decision(True, 200.0, 250.0), "launch")
+
+
+class FrameStepColorTests(unittest.TestCase):
+    """#9: discrete, clearly separated frame colours."""
+
+    def test_stable_within_a_step_and_hex(self):
+        first = core.frame_step_color("#7c5cff", "#4fd8e8", 0.1)
+        self.assertEqual(first,
+                         core.frame_step_color("#7c5cff", "#4fd8e8", 1.2))
+        self.assertRegex(first, r"^#[0-9a-f]{6}$")
+
+    def test_steps_differ(self):
+        colors = {core.frame_step_color("#7c5cff", "#4fd8e8", t)
+                  for t in (0.0, 1.3, 2.6, 3.9, 5.2, 6.5)}
+        self.assertGreaterEqual(len(colors), 4)
+
+    def test_cycle_repeats(self):
+        self.assertEqual(core.frame_step_color("#7c5cff", "#4fd8e8", 0.0),
+                         core.frame_step_color("#7c5cff", "#4fd8e8", 7.5))
+
+
+class QtTranslationLocaleTests(unittest.TestCase):
+    """#11: app language -> Qt translation locale."""
+
+    def test_known_languages(self):
+        self.assertEqual(core.qt_translation_locale("ja"), "ja_JP")
+        self.assertEqual(core.qt_translation_locale("en"), "en_US")
+        self.assertEqual(core.qt_translation_locale("zh-CN"), "zh_CN")
+        self.assertEqual(core.qt_translation_locale("ko"), "ko_KR")
+
+    def test_system_and_unknown_fall_back(self):
+        self.assertEqual(
+            core.qt_translation_locale("system", "de_DE"), "de_DE")
+        self.assertEqual(
+            core.qt_translation_locale("bogus", "fr_FR"), "fr_FR")
+        self.assertEqual(core.qt_translation_locale("system"), "ja_JP")
+
+
+class FontPipelineTests(unittest.TestCase):
+    """#12 regression (core layer): a stored font entry keeps its
+    family/size/style through load_config, and the size converts
+    points -> pixels for the stylesheet."""
+
+    def test_entry_round_trip_and_px(self):
+        raw = {"appearance": {"fonts": {
+            "clock": {"family": "Test Sans", "size": 24,
+                      "bold": True, "italic": False},
+            "logo": {"color": "#55ffff"}}}}
+        with mock.patch.object(core, "load_json", return_value=raw):
+            cfg = core.load_config()
+        entry = core.custom_font(cfg, "clock")
+        self.assertEqual(entry["family"], "Test Sans")
+        self.assertEqual(core.font_size_px(entry, 64, 1.0), 32)
+        # A colour-only entry must not invent a size.
+        logo = core.custom_font(cfg, "logo")
+        self.assertEqual(core.font_size_px(logo, 72, 1.0), 72)
+        self.assertEqual(core.font_text_color(logo, "#ffffff"),
+                         "#55ffff")
 
 
 if __name__ == "__main__":

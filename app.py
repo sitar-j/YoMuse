@@ -8,6 +8,7 @@ hitokoto editor, and the settings/explanation UI.
 Run:  python app.py            (normal)
       python app.py --no-chat  (skip opening the chat window)
 """
+import html
 import json
 import os
 import shutil
@@ -22,10 +23,11 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-from PySide6.QtCore import (QLocale, Qt, QStandardPaths, QTimer, Signal,
-                            QObject, QLockFile)
-from PySide6.QtGui import (QAction, QColor, QFont, QIcon, QLinearGradient,
-                           QPainter, QPixmap, QRadialGradient)
+from PySide6.QtCore import (QLibraryInfo, QLocale, Qt, QStandardPaths,
+                            QTimer, QTranslator, Signal, QObject, QLockFile)
+from PySide6.QtGui import (QAction, QColor, QFont, QFontDatabase,
+                           QIcon, QLinearGradient, QPainter, QPixmap,
+                           QRadialGradient)
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
     QDoubleSpinBox, QFileDialog, QFontDialog, QFormLayout,
@@ -81,6 +83,36 @@ def image_slot_label(slot):
     return emotion_label(slot)
 
 
+THEME_LABELS = {
+    "dark": "ダーク", "neon": "ネオン", "sunset": "夕焼け",
+    "moon": "ムーン", "architecture": "アーキテクチャ",
+    "catppuccin": "Catppuccin", "nord": "Nord", "abyss": "アビス",
+    "plum": "プラム", "espresso": "エスプレッソ",
+    "light": "ライト", "pastel": "パステル", "spring": "スプリング",
+    "summer": "サマー", "autumn": "オータム", "winter": "ウィンター",
+    "aqua": "アクア", "forest": "フォレスト", "sakura": "サクラ",
+    "sand": "サンド",
+}
+
+
+def theme_label(name):
+    return tr(THEME_LABELS.get(name, name))
+
+
+def theme_selection_label(selection):
+    """Display label for a stored theme selection, including the
+    non-theme values (system / random)."""
+    if selection == "system":
+        return tr("システム設定")
+    if selection == "random":
+        return tr("ランダム")
+    if selection == "random_light":
+        return tr("ランダム（ライト）")
+    if selection == "random_dark":
+        return tr("ランダム（ダーク）")
+    return theme_label(selection)
+
+
 def layout_label(key):
     return tr(LAYOUTS[key][0])
 
@@ -101,14 +133,8 @@ def scroll_wrap(widget):
     return area
 
 
-def resolved_theme(cfg):
-    """The active theme preset name (core.THEMES key).
-
-    A stored preset wins; "system" resolves to the dark/light preset
-    by the OS colour scheme, as before themes existed."""
-    theme = cfg.get("appearance", {}).get("theme", "system")
-    if theme in core.THEMES:
-        return theme
+def _system_scheme_name():
+    """The OS colour scheme as "dark"/"light" (dark when unknown)."""
     app = QApplication.instance()
     if app is not None:
         try:
@@ -120,9 +146,35 @@ def resolved_theme(cfg):
                 return "light"
         except Exception:
             pass
-        window = app.palette().window().color()
-        return "dark" if window.lightness() < 128 else "light"
+        try:
+            window = app.palette().window().color()
+            return "dark" if window.lightness() < 128 else "light"
+        except Exception:
+            pass
     return "dark"
+
+
+_THEME_RESOLUTION = {"key": None, "name": "dark"}
+
+
+def resolved_theme(cfg):
+    """The concrete theme preset currently in effect (core.THEMES
+    key) for the stored selection.
+
+    A preset name resolves to itself; "system" follows the OS
+    colour scheme; the random selections pick a theme.  The
+    resolution is cached per (selection, OS scheme), so a random
+    selection re-picks once per launch — and once when the
+    selection changes — while every paint within the session
+    agrees on one theme."""
+    selection = cfg.get("appearance", {}).get("theme", "system")
+    scheme = _system_scheme_name() if selection == "system" else None
+    key = (selection, scheme)
+    if _THEME_RESOLUTION["key"] != key:
+        _THEME_RESOLUTION["key"] = key
+        _THEME_RESOLUTION["name"] = core.resolve_theme_name(
+            selection, scheme or "dark")
+    return _THEME_RESOLUTION["name"]
 
 
 def theme_scheme(cfg):
@@ -285,6 +337,41 @@ def apply_app_theme(cfg):
         app.setStyleSheet(app_stylesheet(cfg))
 
 
+_QT_TRANSLATORS = []
+
+
+def refresh_qt_translations():
+    """Make Qt's own dialogs follow the app's language.
+
+    QFontDialog / QColorDialog / standard buttons are translated by
+    Qt itself (qtbase_*.qm files bundled with PySide6), not by the
+    app's i18n.  Load the qtbase translation for the locale the
+    app's current language maps to (core.qt_translation_locale);
+    a language Qt has no translation for simply keeps the dialogs
+    in English — loading fails quietly and nothing breaks."""
+    app = QApplication.instance()
+    if app is None:
+        return
+    for translator in _QT_TRANSLATORS:
+        app.removeTranslator(translator)
+    _QT_TRANSLATORS.clear()
+    locale_name = core.qt_translation_locale(
+        i18n.current_language(), QLocale.system().name())
+    try:
+        path = QLibraryInfo.path(
+            QLibraryInfo.LibraryPath.TranslationsPath)
+    except Exception:
+        return
+    for base in ("qtbase", "qt"):
+        translator = QTranslator(app)
+        try:
+            if translator.load(f"{base}_{locale_name}", path):
+                app.installTranslator(translator)
+                _QT_TRANSLATORS.append(translator)
+        except Exception:
+            pass
+
+
 
 class HubBridge(QObject):
     """Thread-safe bridge from the HTTP server into Qt."""
@@ -295,6 +382,47 @@ class HubBridge(QObject):
     chat_hwnd = Signal(object)
     lines_monitor_hwnd = Signal(object)
     update_available = Signal(dict)
+
+
+# Well-known UI families per Qt writing system, preferred when
+# seeding the font dialog (#15): the dialog opens on the writing
+# system of its initial font, so seeding one of these makes it
+# open on the app language's page.  Falls back to any family Qt
+# lists for the system, then to the OS locale's system.
+_WRITING_SYSTEM_FAMILIES = {
+    "Japanese": ("Yu Gothic UI", "Meiryo UI", "Yu Gothic", "Meiryo",
+                 "MS UI Gothic", "Noto Sans CJK JP"),
+    "SimplifiedChinese": ("Microsoft YaHei UI", "Microsoft YaHei",
+                          "Noto Sans CJK SC"),
+    "TraditionalChinese": ("Microsoft JhengHei UI",
+                           "Microsoft JhengHei", "Noto Sans CJK TC"),
+    "Korean": ("Malgun Gothic", "Noto Sans CJK KR"),
+    "Latin": ("Segoe UI", "Arial", "Verdana"),
+}
+
+
+def _font_dialog_seed_family():
+    """A representative installed family for the app language's
+    writing system, or "" when none is installed.  The font dialog
+    opens on the writing system of its initial font's family, so
+    seeding a Japanese family opens it on the Japanese page."""
+    locale_name = core.qt_translation_locale(i18n.current_language())
+    lowered = locale_name.lower()
+    if lowered.startswith("ja"):
+        system = "Japanese"
+    elif lowered.startswith("ko"):
+        system = "Korean"
+    elif lowered.startswith("zh"):
+        system = ("TraditionalChinese"
+                  if any(tag in lowered for tag in ("tw", "hk", "hant"))
+                  else "SimplifiedChinese")
+    else:
+        system = "Latin"
+    installed = set(QFontDatabase.families())
+    for name in _WRITING_SYSTEM_FAMILIES.get(system, ()):
+        if name in installed:
+            return name
+    return ""
 
 
 def app_icon_path(cfg):
@@ -1099,6 +1227,10 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._apps_tab(), tr("同時起動アプリ"))
         tabs.addTab(self._images_tab(), tr("感情と画像"))
         tabs.addTab(self._lines_tab(), tr("ひとこと連携"))
+        # The generation-request buttons show the avatar's name;
+        # keep them in step with the name field as it is edited.
+        self.avatar_name.textChanged.connect(
+            lambda _text: self._refresh_gen_buttons())
         for child_layout in self.findChildren(QLayout):
             child_layout.setSpacing(6)
             margins = child_layout.contentsMargins()
@@ -1155,13 +1287,16 @@ class SettingsDialog(QDialog):
             widget = getattr(self, attr, None)
             if widget is not None:
                 widget.setToolTip(tr("チャット窓の大きさ（ピクセル）"))
+        for combo, tip in (
+                (getattr(self, "theme_combo_basic", None),
+                 "テーマの基本選択（ダーク／ライト／システム設定／ランダム）"),
+                (getattr(self, "theme_combo_light", None),
+                 "明るいテーマから選ぶ（一番下はライト系ランダム）"),
+                (getattr(self, "theme_combo_dark", None),
+                 "暗いテーマから選ぶ（一番下はダーク系ランダム）")):
+            if combo is not None:
+                combo.setToolTip(tr(tip))
         group_tips = [
-            (getattr(self, "theme_radios", {}),
-             {"dark": "暗い背景のテーマ", "light": "明るい背景のテーマ",
-              "neon": "黒背景にシアンとマゼンタのネオンテーマ",
-              "pastel": "淡い色合いの明るいテーマ",
-              "sunset": "暖色系の夕焼けテーマ",
-              "system": "OSのテーマ設定に合わせます"}),
             (getattr(self, "motion_radios", {}),
              {"breathing": "ゆっくり拡大縮小する呼吸のような動き",
               "ken_burns": "画像がゆっくりパン・ズームする動き",
@@ -1812,24 +1947,72 @@ class SettingsDialog(QDialog):
         return display
 
 
+    def _theme_combo_changed(self, combo):
+        """The last-operated theme dropdown wins: its value becomes
+        the one stored selection."""
+        value = combo.currentData()
+        if value:
+            self._theme_selection = value
+        self._refresh_theme_state_label()
+
+    def _refresh_theme_state_label(self):
+        if not hasattr(self, "theme_state_label"):
+            return
+        # "Currently applied" = what the pending selection resolves
+        # to (for random/system, the launch-time resolution).
+        probe = dict(self.cfg)
+        probe["appearance"] = {
+            **self.cfg.get("appearance", {}),
+            "theme": self._theme_selection}
+        self.theme_state_label.setText(tr(
+            "選択: {selected} ／ 現在: {current}",
+            selected=theme_selection_label(self._theme_selection),
+            current=theme_label(resolved_theme(probe))))
+
     def _design_tab(self):
         w = QWidget(); layout = QVBoxLayout(w)
         appearance = self.cfg.get("appearance", {})
 
+        # Theme selection: three dropdowns — 基本 (the scheme-level
+        # choices), ライト and ダーク (the individual presets of
+        # each family, with that family's random last).  Whichever
+        # dropdown was operated last IS the selection (one stored
+        # value overall); the label at the right shows the selected
+        # theme and the theme actually in effect now, which is
+        # what a random / system selection resolved to.
         theme_group = make_group(tr("テーマ"))
         theme_row = QHBoxLayout(theme_group)
-        self.theme_radios = {}
-        theme_buttons = QButtonGroup(self)
-        for value, label in [("dark", tr("ダーク")), ("light", tr("ライト")),
-                             ("neon", tr("ネオン")), ("pastel", tr("パステル")),
-                             ("sunset", tr("夕焼け")),
-                             ("system", tr("システム設定"))]:
-            radio = QRadioButton(tr(label))
-            radio.setChecked(appearance.get("theme", "system") == value)
-            theme_buttons.addButton(radio)
-            self.theme_radios[value] = radio
-            theme_row.addWidget(radio)
+        self._theme_selection = appearance.get("theme", "system")
+        if self._theme_selection not in core.THEME_SELECTIONS:
+            self._theme_selection = "system"
+        self.theme_combo_basic = QComboBox()
+        for value in ("dark", "light", "system", "random"):
+            self.theme_combo_basic.addItem(
+                theme_selection_label(value), value)
+        self.theme_combo_light = QComboBox()
+        for value in core.themes_in_family("light"):
+            self.theme_combo_light.addItem(theme_label(value), value)
+        self.theme_combo_light.addItem(
+            theme_selection_label("random_light"), "random_light")
+        self.theme_combo_dark = QComboBox()
+        for value in core.themes_in_family("dark"):
+            self.theme_combo_dark.addItem(theme_label(value), value)
+        self.theme_combo_dark.addItem(
+            theme_selection_label("random_dark"), "random_dark")
+        for caption, combo in ((tr("基本"), self.theme_combo_basic),
+                               (tr("ライト"), self.theme_combo_light),
+                               (tr("ダーク"), self.theme_combo_dark)):
+            theme_row.addWidget(QLabel(caption))
+            combo.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+            idx = combo.findData(self._theme_selection)
+            combo.setCurrentIndex(idx if idx >= 0 else 0)
+            combo.currentIndexChanged.connect(
+                lambda _idx=0, c=combo: self._theme_combo_changed(c))
+            theme_row.addWidget(combo)
+        self.theme_state_label = QLabel("")
+        theme_row.addWidget(self.theme_state_label)
         theme_row.addStretch(1)
+        self._refresh_theme_state_label()
         layout.addWidget(theme_group)
 
         layout_group = make_group(tr("レイアウト"))
@@ -1846,28 +2029,21 @@ class SettingsDialog(QDialog):
         layout.addWidget(layout_group)
         layout.addWidget(self._avatar_display_group())
 
-        items = make_group(tr("表示する項目"))
-        items_grid = QGridLayout(items)
+        # Show/hide + font / text colour per target, merged into
+        # one group (1.10 fix): the old separate 表示する項目 group
+        # duplicated this group's item list, and its grid made the
+        # tab force horizontal scrolling.  Each font target's row
+        # starts with its 表示 checkbox; the show items that are
+        # not font targets （日付 / 状態表示 / 設定ボタン） share
+        # one compact row at the bottom.  The avatar name (logo)
+        # takes gradient start/end colours instead of one colour.
+        # Unset targets keep the size-scale sizing and theme
+        # colours.  Rows are plain HBox layouts with an expanding
+        # status label, so the group fits the tab width.
+        fonts_group = make_group(tr("表示とフォント"))
+        fonts_layout = QVBoxLayout(fonts_group)
         self.appearance_show = {}
         show = appearance.get("show", {})
-        for i, (key, label) in enumerate([
-                ("logo", tr("ロゴ")), ("clock", tr("時計")), ("date", tr("日付")),
-                ("weather", tr("天気")), ("message", tr("ひとこと")),
-                ("status", tr("状態表示")), ("emotion_buttons", tr("感情ボタン")),
-                ("settings_buttons", tr("設定ボタン"))]):
-            check = QCheckBox(tr(label))
-            check.setChecked(show.get(key, True))
-            self.appearance_show[key] = check
-            items_grid.addWidget(check, i // 4, i % 4)
-        layout.addWidget(items)
-
-        # Font / text colour per target (1.10): the old size
-        # selectors became a フォント button (QFontDialog) plus a
-        # colour button (QColorDialog).  The avatar name (logo)
-        # takes gradient start/end colours instead of one colour.
-        # Unset targets keep the size-scale sizing and theme colours.
-        fonts_group = make_group(tr("フォントと文字色"))
-        fonts_grid = QGridLayout(fonts_group)
         self.appearance_fonts = {}
         stored_fonts = appearance.get("fonts", {})
         if isinstance(stored_fonts, dict):
@@ -1876,64 +2052,96 @@ class SettingsDialog(QDialog):
                 if entry:
                     self.appearance_fonts[target] = entry
         self.font_status = {}
-        for row, (key, label) in enumerate([
+        for key, label in [
                 ("logo", tr("アバター名")), ("clock", tr("時計")),
                 ("weather", tr("天気")), ("message", tr("ひとこと")),
-                ("emotion_buttons", tr("感情ボタン"))]):
-            fonts_grid.addWidget(QLabel(tr(label)), row, 0)
+                ("emotion_buttons", tr("感情ボタン"))]:
+            row = QHBoxLayout()
+            check = QCheckBox(tr(label))
+            check.setChecked(show.get(key, True))
+            check.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+            self.appearance_show[key] = check
+            row.addWidget(check)
             status = QLabel("")
+            status.setMinimumWidth(0)
+            status.setSizePolicy(
+                QSizePolicy.Expanding, QSizePolicy.Fixed)
             self.font_status[key] = status
-            fonts_grid.addWidget(status, row, 1)
+            row.addWidget(status, 1)
             font_btn = QPushButton(tr("フォント"))
             font_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             font_btn.setToolTip(tr("フォント（種類・大きさ・太字・斜体）を選ぶ"))
             font_btn.clicked.connect(
                 lambda _=False, k=key: self._pick_font(k))
-            fonts_grid.addWidget(font_btn, row, 2)
+            row.addWidget(font_btn)
             if key == "logo":
                 start_btn = QPushButton(tr("開始色"))
-                start_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+                start_btn.setSizePolicy(
+                    QSizePolicy.Fixed, QSizePolicy.Fixed)
                 start_btn.setToolTip(tr("アバター名グラデーションの開始色"))
                 start_btn.clicked.connect(
                     lambda _=False: self._pick_gradient_color(
                         "gradient_start"))
-                fonts_grid.addWidget(start_btn, row, 3)
+                row.addWidget(start_btn)
                 end_btn = QPushButton(tr("終了色"))
-                end_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+                end_btn.setSizePolicy(
+                    QSizePolicy.Fixed, QSizePolicy.Fixed)
                 end_btn.setToolTip(tr("アバター名グラデーションの終了色"))
                 end_btn.clicked.connect(
                     lambda _=False: self._pick_gradient_color("gradient_end"))
-                fonts_grid.addWidget(end_btn, row, 4)
+                row.addWidget(end_btn)
             else:
                 color_btn = QPushButton(tr("文字色"))
-                color_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+                color_btn.setSizePolicy(
+                    QSizePolicy.Fixed, QSizePolicy.Fixed)
                 color_btn.setToolTip(tr("文字の色を選ぶ"))
                 color_btn.clicked.connect(
                     lambda _=False, k=key: self._pick_text_color(k))
-                fonts_grid.addWidget(color_btn, row, 3)
+                row.addWidget(color_btn)
             reset_btn = QPushButton(tr("リセット"))
             reset_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             reset_btn.setToolTip(tr("この項目のフォント・色を既定に戻す"))
             reset_btn.clicked.connect(
                 lambda _=False, k=key: self._reset_font(k))
-            fonts_grid.addWidget(reset_btn, row, 5)
+            row.addWidget(reset_btn)
+            fonts_layout.addLayout(row)
             self._refresh_font_status(key)
+        others_row = QHBoxLayout()
+        for key, label in [("date", tr("日付")), ("status", tr("状態表示")),
+                           ("settings_buttons", tr("設定ボタン"))]:
+            check = QCheckBox(tr(label))
+            check.setChecked(show.get(key, True))
+            self.appearance_show[key] = check
+            others_row.addWidget(check)
+        others_row.addStretch(1)
+        fonts_layout.addLayout(others_row)
         layout.addWidget(fonts_group)
         layout.addStretch(1)
         return scroll_wrap(w)
 
     # -- custom fonts (design tab)
     def _refresh_font_status(self, key):
+        """Row status: the current font family name and size (and
+        the newly picked ones right after a pick), with every
+        colour code rendered IN that colour — the hex text itself
+        is coloured, per J's preference over a swatch."""
         label = getattr(self, "font_status", {}).get(key)
         if label is None:
             return
         entry = self.appearance_fonts.get(key)
         if not entry:
+            label.setTextFormat(Qt.PlainText)
             label.setText(tr("既定"))
             return
+
+        def coloured(code):
+            code = html.escape(str(code))
+            return f'<span style="color:{code}">{code}</span>'
+
         bits = []
+        rich = False
         if entry.get("family"):
-            bits.append(entry["family"])
+            bits.append(html.escape(str(entry["family"])))
         if entry.get("size"):
             bits.append(f"{entry['size']:g}pt")
         if entry.get("bold"):
@@ -1942,11 +2150,17 @@ class SettingsDialog(QDialog):
             bits.append(tr("斜体"))
         if key == "logo":
             if entry.get("gradient_start"):
-                bits.append(tr("開始色") + " " + entry["gradient_start"])
+                bits.append(tr("開始色") + " "
+                            + coloured(entry["gradient_start"]))
+                rich = True
             if entry.get("gradient_end"):
-                bits.append(tr("終了色") + " " + entry["gradient_end"])
+                bits.append(tr("終了色") + " "
+                            + coloured(entry["gradient_end"]))
+                rich = True
         elif entry.get("color"):
-            bits.append(entry["color"])
+            bits.append(coloured(entry["color"]))
+            rich = True
+        label.setTextFormat(Qt.RichText if rich else Qt.PlainText)
         label.setText(" / ".join(bits) or tr("既定"))
 
     def _pick_font(self, key):
@@ -1954,6 +2168,13 @@ class SettingsDialog(QDialog):
         initial = QFont()
         if entry.get("family"):
             initial.setFamily(entry["family"])
+        else:
+            # No family yet: seed the dialog with a family from the
+            # app language's writing system, so the dialog opens on
+            # that writing-system page (see _font_dialog_seed_family).
+            seed = _font_dialog_seed_family()
+            if seed:
+                initial.setFamily(seed)
         if entry.get("size"):
             initial.setPointSizeF(entry["size"])
         initial.setBold(bool(entry.get("bold")))
@@ -1961,9 +2182,16 @@ class SettingsDialog(QDialog):
         font, ok = QFontDialog.getFont(initial, self, tr("フォントを選択"))
         if not ok:
             return
-        entry["family"] = font.family()
+        if font.family():
+            entry["family"] = font.family()
         if font.pointSizeF() > 0:
             entry["size"] = float(font.pointSizeF())
+        elif font.pixelSize() > 0:
+            # A dialog can hand back a pixel-sized font (the native
+            # Windows dialog does, depending on the pick); the rest
+            # of the pipeline stores points, so convert instead of
+            # dropping the size the user chose.
+            entry["size"] = font.pixelSize() * 72.0 / 96.0
         entry["bold"] = font.bold()
         entry["italic"] = font.italic()
         self.appearance_fonts[key] = entry
@@ -2430,7 +2658,7 @@ class SettingsDialog(QDialog):
         self.detection = QCheckBox(tr("チャット感情検出（YoMuse拡張内で解析・既定ON）"))
         self.detection.setChecked(self.cfg.get("emotion_detection", True))
         layout.addWidget(self.detection)
-        self.extra = QCheckBox(tr("Extra感情を有効化（照れ・好意・絶頂など22種）"))
+        self.extra = QCheckBox(tr("Extra感情を有効化（照れ・好意・安心など22種）"))
         self.extra.setChecked(self.cfg.get("extra_enabled", False))
         self.extra.toggled.connect(self._toggle_extra)
         layout.addWidget(self.extra)
@@ -2490,13 +2718,25 @@ class SettingsDialog(QDialog):
         self.img_edit_btn.clicked.connect(
             lambda: self._edit_images(self._image_slot))
         btn_row.addWidget(self.img_edit_btn)
-        self.img_gen_btn = QPushButton(tr("ルーシーに生成依頼"))
-        self.img_gen_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        self.img_gen_btn.setToolTip(tr(
+        self.img_gen_image_btn = QPushButton()
+        self.img_gen_image_btn.setSizePolicy(
+            QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.img_gen_image_btn.setToolTip(tr(
             "この表情・状態の画像をMuseに作ってもらうための"
             "依頼文を表示します"))
-        self.img_gen_btn.clicked.connect(self._generation_request)
-        btn_row.addWidget(self.img_gen_btn)
+        self.img_gen_image_btn.clicked.connect(
+            lambda: self._generation_request("image"))
+        btn_row.addWidget(self.img_gen_image_btn)
+        self.img_gen_video_btn = QPushButton()
+        self.img_gen_video_btn.setSizePolicy(
+            QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.img_gen_video_btn.setToolTip(tr(
+            "この表情・状態の動画をMuseに作ってもらうための"
+            "依頼文を表示します（ループするアニメーションWebP用）"))
+        self.img_gen_video_btn.clicked.connect(
+            lambda: self._generation_request("video"))
+        btn_row.addWidget(self.img_gen_video_btn)
+        self._refresh_gen_buttons()
         btn_row.addStretch(1)
         editor_layout.addLayout(btn_row)
         layout.addWidget(editor)
@@ -2572,6 +2812,7 @@ class SettingsDialog(QDialog):
         self._refresh_image_editor()
 
     def _refresh_image_editor(self):
+        self._refresh_gen_buttons()
         slot = self._image_slot
         paths = core.emotion_image_paths(self.cfg, slot)
         self.img_title.setText(
@@ -2611,9 +2852,23 @@ class SettingsDialog(QDialog):
             self.img_thumbs.addWidget(thumb)
         self.img_thumbs.addStretch(1)
 
-    def _generation_request(self):
+    def _refresh_gen_buttons(self):
+        """The generation-request buttons carry the avatar's name
+        (「{name}に生成依頼」), refreshed from the name field so a
+        rename shows immediately."""
+        name = self.cfg.get("avatar_name") or "YoMuse"
+        field = getattr(self, "avatar_name", None)
+        if field is not None and field.text().strip():
+            name = field.text().strip()
+        self.img_gen_image_btn.setText(
+            tr("{name}に生成依頼（画像）", name=name))
+        self.img_gen_video_btn.setText(
+            tr("{name}に生成依頼（動画）", name=name))
+
+    def _generation_request(self, media="image"):
         """Ready-to-paste prompt asking the user's Muse to
-        generate an image for the selected slot."""
+        generate an image — or a short video — for the selected
+        slot."""
         slot = self._image_slot
         name = self.cfg.get("avatar_name") or "YoMuse"
         label = image_slot_label(slot)
@@ -2621,25 +2876,44 @@ class SettingsDialog(QDialog):
             kind = tr("状態画像")
         else:
             kind = tr("表情画像")
-        lines = [
-            tr("YoMuse Homeのアバター「{name}」の{kind}を生成してください。",
-               name=name, kind=kind),
-            tr("対象: {label}（{slot}）", label=label, slot=slot),
-            tr("・正方形（1:1）の画像にしてください"),
-            tr("・今のアバターと同じキャラクター・画風で、"
-               "顔がよく分かる構図にしてください"),
-        ]
-        if slot == "speaking":
+        if media == "video":
+            lines = [
+                tr("YoMuse Homeのアバター「{name}」の{kind}用の"
+                   "短い動画を生成してください。",
+                   name=name, kind=kind),
+                tr("対象: {label}（{slot}）", label=label, slot=slot),
+                tr("・正方形（1:1）の短い動画にしてください"),
+                tr("・今のアバターと同じキャラクター・画風で、"
+                   "この表情・状態に合った動きにしてください"),
+                tr("・ループ再生するアニメーションWebPに変換して"
+                   "使うので、最初と最後が自然につながる動きに"
+                   "してください"),
+                tr("・生成した動画はファイルに保存し、保存先のパスを"
+                   "教えてください（YoMuse Homeの設定「感情と画像」"
+                   "から登録します）"),
+            ]
+            title = tr("生成依頼（動画）")
+        else:
+            lines = [
+                tr("YoMuse Homeのアバター「{name}」の{kind}を生成してください。",
+                   name=name, kind=kind),
+                tr("対象: {label}（{slot}）", label=label, slot=slot),
+                tr("・正方形（1:1）の画像にしてください"),
+                tr("・今のアバターと同じキャラクター・画風で、"
+                   "顔がよく分かる構図にしてください"),
+            ]
+            if slot == "speaking":
+                lines.append(tr(
+                    "・会話中（読み上げ中）に表示する画像です。可能なら、"
+                    "口元が動くアニメーションWebP（ループ）にしてください"))
+            elif slot == "thinking":
+                lines.append(tr("・考え中（推論中）に表示する画像です"))
             lines.append(tr(
-                "・会話中（読み上げ中）に表示する画像です。可能なら、"
-                "口元が動くアニメーションWebP（ループ）にしてください"))
-        elif slot == "thinking":
-            lines.append(tr("・考え中（推論中）に表示する画像です"))
-        lines.append(tr(
-            "・生成した画像はファイルに保存し、保存先のパスを教えてください"
-            "（YoMuse Homeの設定「感情と画像」から登録します）"))
+                "・生成した画像はファイルに保存し、保存先のパスを教えてください"
+                "（YoMuse Homeの設定「感情と画像」から登録します）"))
+            title = tr("生成依頼（画像）")
         dlg = PromptDialog(
-            tr("生成依頼"),
+            title,
             tr("コピーして、Museのチャットに貼り付けてください。"),
             "\n".join(lines), self)
         dlg.exec()
@@ -2909,17 +3183,26 @@ class SettingsDialog(QDialog):
         # Turning it off never closes a window already open.
 
     def _update_mismatch(self):
-        if self.cfg.get("extra_enabled"):
-            self.emotion_state_label.setText(
-                tr("現在の感情設定: 標準5種＋Extra感情（22種）"))
+        # The display follows the EFFECTIVE enabled set (standard
+        # + the Extra emotions actually switched on), not the
+        # fixed "22種" of the master toggle alone.
+        enabled = core.enabled_emotions(self.cfg)
+        extra_on = [e for e in enabled if e not in core.EMOTIONS]
+        if extra_on:
+            self.emotion_state_label.setText(tr(
+                "現在の感情設定: 標準{std}種＋Extra感情{extra}種"
+                "（合計{total}種）",
+                std=len(core.EMOTIONS), extra=len(extra_on),
+                total=len(enabled)))
         else:
             self.emotion_state_label.setText(
-                tr("現在の感情設定: 標準5種"))
+                tr("現在の感情設定: 標準{std}種",
+                   std=len(core.EMOTIONS)))
         if core.prompt_mismatch(self.cfg):
             text = tr("⚠ 未反映の変更があります。変更プロンプトを投稿してください。")
             if core.prompt_emotion_mismatch(self.cfg):
                 text += "\n" + tr(
-                    "感情の種類（Extra感情の有効/無効）が登録時と異なります。"
+                    "有効な感情の種類が登録時と異なります。"
                     "変更プロンプトで再登録してください。")
             self.mismatch_label.setText(text)
         else:
@@ -2994,8 +3277,10 @@ class SettingsDialog(QDialog):
             "effects": [value for value, check
                         in self.tr_effect_checks.items() if check.isChecked()],
             "duration_ms": self.tr_duration.value()}
-        theme = next((value for value, radio in self.theme_radios.items()
-                      if radio.isChecked()), "system")
+        theme = getattr(self, "_theme_selection", None) \
+            or self.cfg.get("appearance", {}).get("theme", "system")
+        if theme not in core.THEME_SELECTIONS:
+            theme = "system"
         self.cfg["appearance"] = {
             "theme": theme,
             "show": {key: check.isChecked()
@@ -3057,11 +3342,35 @@ class SettingsDialog(QDialog):
         self._refresh_profile_state()
         i18n.set_language(self.cfg.get("language", "system"),
                           QLocale.system().name())
+        refresh_qt_translations()
         apply_app_theme(self.cfg)
+        self._refresh_theme_state_label()
+        # 適用 (Apply) keeps this dialog open, and the voice <->
+        # companion-apps sync above has already run at cfg level:
+        # reflect it in the still-open tabs, so the sync does not
+        # look like it only happens on 保存 (Save) + reopen.
+        self._refresh_apps()
+        self._refresh_engine_registry_widgets()
         if getattr(self, "main", None) is not None and hasattr(self.main, "refresh_from_settings"):
             self.main.refresh_from_settings()
         if close:
             self.accept()
+
+    def _refresh_engine_registry_widgets(self):
+        """Push cfg's engine registry back into the voice-tab
+        widgets — the counterpart of _engine_registry_cfg, used
+        after a save so auto-detected paths and register flags the
+        sync resolved are visible without reopening the dialog."""
+        registry = self.cfg.get("voice", {}).get("engines", {})
+        for engine, controls in getattr(self, "engine_registry",
+                                        {}).items():
+            entry = registry.get(engine, {})
+            if entry.get("path"):
+                controls["path"].setText(entry["path"])
+            controls["register"].setChecked(
+                bool(entry.get("register")))
+            controls["close_on_exit"].setChecked(
+                bool(entry.get("close_on_exit")))
 
 
 class LayoutPreview(QWidget):
@@ -3155,7 +3464,8 @@ class SetupWizard(QDialog):
         self.hub = hub
         self.store = store or core.LinesStore(
             extra_enabled=cfg.get("extra_enabled", False),
-            max_lines=core.lines_cap(cfg))
+            max_lines=core.lines_cap(cfg),
+            allowed_emotions=core.enabled_emotions(cfg))
         self.setWindowTitle(tr("初期設定ウィザード"))
         self.resize(720, 620)
         self._state = {
@@ -3270,6 +3580,7 @@ class SetupWizard(QDialog):
         self._capture_state()
         self.cfg["language"] = self._state["language"]
         i18n.set_language(self.cfg["language"], QLocale.system().name())
+        refresh_qt_translations()
         self.setWindowTitle(tr("初期設定ウィザード"))
         self.back_btn.setText(tr("戻る"))
         self._build_pages(0)
@@ -4001,6 +4312,17 @@ class AvatarWindow(QMainWindow):
         self._lines_monitor_url = None  # monitor URL launched this session
         self._lines_monitor_hwnd = None  # its window handle, once found
         self._lines_monitor_last_launch_at = 0.0
+        # Chat-window capture gate (startup identity): while a chat
+        # launch's window has not been captured yet, the one-liner
+        # monitor launch is deferred, so the two windows can never
+        # be mistaken for each other (see launch_lines_monitor).
+        self._chat_capture_pending = False
+        self._chat_capture_deadline = 0.0
+        self._monitor_deferred_force = None
+        self._monitor_defer_timer = QTimer(self)
+        self._monitor_defer_timer.setInterval(500)
+        self._monitor_defer_timer.timeout.connect(
+            self._flush_deferred_monitor_launch)
         self._session_started_at = time.time()
         self.monitor_timer = QTimer(self)
         self.monitor_timer.timeout.connect(self._check_lines_monitor)
@@ -4012,8 +4334,7 @@ class AvatarWindow(QMainWindow):
         bridge.lines_received.connect(self._on_lines)
         bridge.weather.connect(self._on_weather)
         bridge.chat_geometry.connect(self._on_chat_geometry)
-        bridge.chat_hwnd.connect(
-            lambda hwnd: setattr(self, "_chat_hwnd", hwnd))
+        bridge.chat_hwnd.connect(self._on_chat_hwnd_captured)
         bridge.lines_monitor_hwnd.connect(
             lambda hwnd: setattr(self, "_lines_monitor_hwnd", hwnd))
         self.weather_data = None
@@ -4062,6 +4383,40 @@ class AvatarWindow(QMainWindow):
 
     def _font_color(self, key, fallback):
         return core.font_text_color(self._font_entry(key), fallback)
+
+    def _font_qfont(self, key, base_px):
+        """QFont carrying a target's custom family/size/style, or
+        None when the entry has no font properties (a colour-only
+        entry must not touch the widget font).
+
+        The stylesheet fragment (_font_css) already carries the
+        same values; the widget font is set as well so the choice
+        applies through both Qt mechanisms — on some platforms the
+        stylesheet alone left family/size unapplied while the
+        colour (same fragment) went through."""
+        entry = self._font_entry(key)
+        if not entry:
+            return None
+        if not any(k in entry
+                   for k in ("family", "size", "bold", "italic")):
+            return None
+        font = QFont()
+        if entry.get("family"):
+            font.setFamily(entry["family"])
+        if entry.get("size"):
+            font.setPointSizeF(entry["size"])
+        else:
+            font.setPixelSize(self._font_px(key, base_px))
+        if "bold" in entry:
+            font.setBold(bool(entry["bold"]))
+        if entry.get("italic"):
+            font.setItalic(True)
+        return font
+
+    def _apply_target_font(self, widget, key, base_px):
+        font = self._font_qfont(key, base_px)
+        if font is not None:
+            widget.setFont(font)
 
     def _font_css(self, key, base_px, fallback_color, weight=None):
         """Stylesheet fragment for a text target: family/size/style
@@ -4166,6 +4521,7 @@ class AvatarWindow(QMainWindow):
         self.clock_label.setStyleSheet(
             self._font_css("clock", 64, palette["text"], weight=200)
             + "background:transparent;")
+        self._apply_target_font(self.clock_label, "clock", 64)
         self.clock_label.setVisible(self._show_item("clock"))
         layout.addWidget(self.clock_label)
         self.date_label = QLabel("")
@@ -4178,6 +4534,7 @@ class AvatarWindow(QMainWindow):
         self.weather_label.setStyleSheet(
             self._font_css("weather", 16, palette["text"])
             + "letter-spacing:1px; background:transparent;")
+        self._apply_target_font(self.weather_label, "weather", 16)
         self.weather_label.setVisible(self._show_item("weather"))
         layout.addWidget(self.weather_label)
 
@@ -4189,6 +4546,7 @@ class AvatarWindow(QMainWindow):
         self.name_label.setStyleSheet(
             self._font_css("logo", 72, palette["text"], weight=700)
             + "background:transparent;")
+        self._apply_target_font(self.name_label, "logo", 72)
         role = QLabel(self.cfg.get("window_title") or "YoMuse<br>HOME")
         role.setStyleSheet(
             f"font-size:12px; color:{palette['muted']}; "
@@ -4224,6 +4582,7 @@ class AvatarWindow(QMainWindow):
         self.line_label.setStyleSheet(
             self._font_css("message", 21, palette["text"])
             + "line-height:1.5; border:none; background:transparent;")
+        self._apply_target_font(self.line_label, "message", 21)
         hint = QLabel(tr("クリックで次のひとこと"))
         hint.setStyleSheet(
             f"font-size:11px; color:{palette['muted']}; border:none;"
@@ -4332,6 +4691,7 @@ class AvatarWindow(QMainWindow):
             auto_btn.setToolTip(tr("感情の固定を解除します"))
             auto_btn.setCheckable(True)
             auto_btn.setStyleSheet(pill_style)
+            self._apply_target_font(auto_btn, "emotion_buttons", 13)
             auto_btn.clicked.connect(self._set_auto_emotion)
             self.auto_button = auto_btn
             buttons.append(auto_btn)
@@ -4342,6 +4702,7 @@ class AvatarWindow(QMainWindow):
                     "右クリックで現在のチャットのベース感情に登録"))
                 btn.setCheckable(True)
                 btn.setStyleSheet(pill_style)
+                self._apply_target_font(btn, "emotion_buttons", 13)
                 btn.clicked.connect(
                     lambda _=False, em=e: self._toggle_fixed_emotion(em))
                 btn.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -4669,19 +5030,25 @@ class AvatarWindow(QMainWindow):
         if hasattr(self, "face_frame"):
             # Animation-side effect: while an animated image plays
             # under the animation treatment (any slot), the frame
-            # border slowly cycles colour, as it already does for
-            # the thinking/speaking states.
+            # border steps through clearly distinct colours, as it
+            # does for the thinking/speaking states.  The steps are
+            # discrete (about 1.25 s each, derived from the theme's
+            # accent hues — core.frame_step_color): the old slow
+            # 60-degree hue drift was imperceptible in practice.
             anim_fx = hasattr(self, "face_canvas") and \
                 getattr(self.face_canvas, "animation_fx_active", False)
+            palette = theme_palette(self.cfg)
             if self.state in ("thinking", "speaking") or anim_fx:
-                hue = int((t * 40) % 360)
-                color = QColor.fromHsv((260 + hue // 6) % 360, 140, 240)
-                border = color.name()
+                border = core.frame_step_color(
+                    palette["accent"], palette["accent2"], t)
             else:
-                border = theme_palette(self.cfg)["accent"]
-            self.face_frame.setStyleSheet(
-                f"QFrame {{ border:3px solid {border}; border-radius:30px;"
-                f" background:{theme_palette(self.cfg)['face_bg']}; }}")
+                border = palette["accent"]
+            if getattr(self, "_frame_border", None) != border:
+                self._frame_border = border
+                self.face_frame.setStyleSheet(
+                    f"QFrame {{ border:3px solid {border};"
+                    f" border-radius:30px;"
+                    f" background:{palette['face_bg']}; }}")
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_H and hasattr(self, "controls_bar"):
@@ -4881,6 +5248,10 @@ class AvatarWindow(QMainWindow):
             self.setGeometry(geo["x"], geo["y"], geo["w"], geo["h"])
         self.line_timer.setInterval(self._line_interval_ms())
         self.store.max_lines = core.lines_cap(self.cfg)
+        # The receiver validates line emotions against the same
+        # effective enabled set the prompts now carry.
+        self.store.extra_enabled = bool(self.cfg.get("extra_enabled"))
+        self.store.allowed_emotions = core.enabled_emotions(self.cfg)
         self._build_ui()  # reflect layout / emotion buttons / title
         self._face_path = None
         self._face_emotion = None
@@ -5064,6 +5435,12 @@ class AvatarWindow(QMainWindow):
                 print(f"[yomuse-home] chat launch failed: {e}")
             else:
                 if sys.platform == "win32":
+                    # Until this window is captured, the one-liner
+                    # monitor launch defers (startup identity gate).
+                    self._chat_capture_pending = True
+                    self._chat_capture_deadline = (
+                        time.time()
+                        + core.MONITOR_LAUNCH_CHAT_TIMEOUT)
                     # Place at the remembered geometry, then keep
                     # watching so manual moves are remembered too.
                     # The one-liner monitor window is another Muse
@@ -5089,6 +5466,28 @@ class AvatarWindow(QMainWindow):
         import webbrowser
         webbrowser.open(url)
 
+    def _on_chat_hwnd_captured(self, hwnd):
+        """The chat watcher found the chat window: record the
+        identity, lift the capture gate, and flush any one-liner
+        monitor launch that was deferred behind the capture."""
+        self._chat_hwnd = hwnd
+        self._chat_capture_pending = False
+        self._flush_deferred_monitor_launch()
+
+    def _flush_deferred_monitor_launch(self):
+        if self._monitor_deferred_force is None:
+            self._monitor_defer_timer.stop()
+            return
+        if core.monitor_launch_decision(
+                self._chat_capture_pending,
+                self._chat_capture_deadline,
+                time.time()) == "defer":
+            return  # still waiting for the chat window
+        force = self._monitor_deferred_force
+        self._monitor_deferred_force = None
+        self._monitor_defer_timer.stop()
+        self._do_launch_lines_monitor(force)
+
     def launch_lines_monitor(self, force=False):
         """Open the registered one-liner chat as a minimized app
         window (ひとこと監視モニター), so new posts keep arriving
@@ -5112,6 +5511,33 @@ class AvatarWindow(QMainWindow):
         elif not core.lines_monitor_should_launch(
                 self.cfg, self._lines_monitor_url):
             return
+        # Startup identity gate: while the chat window launched
+        # just before this one has not been captured yet, defer.
+        # The two launches used to race — each watcher snapshotted
+        # the window set before the other window existed, so the
+        # monitor could be placed at the chat's geometry and vice
+        # versa.  Serialising the launches makes the identities
+        # deterministic: the chat watcher starts before the monitor
+        # process exists, and the monitor's own pre-launch snapshot
+        # already contains the captured chat window.  A deadline
+        # (core.monitor_launch_decision) keeps a failed capture
+        # from blocking the monitor forever.
+        if core.monitor_launch_decision(
+                self._chat_capture_pending,
+                self._chat_capture_deadline,
+                time.time()) == "defer":
+            if self._monitor_deferred_force is not True:
+                self._monitor_deferred_force = bool(force)
+            if not self._monitor_defer_timer.isActive():
+                self._monitor_defer_timer.start()
+            print("[yomuse-home] lines monitor launch deferred "
+                  "until the chat window is captured")
+            return
+        self._do_launch_lines_monitor(force)
+
+    def _do_launch_lines_monitor(self, force=False):
+        chat = self.cfg.get("lines_chat") or {}
+        url = chat.get("url") or ""
         browser = _resolve_browser(self.cfg.get("chat", {}))
         if not browser:
             # fallback: default browser (a plain tab, not minimized)
@@ -5684,12 +6110,14 @@ def main(argv=None):
         return 0
     cfg = core.load_config(CONFIG_PATH)
     i18n.set_language(cfg.get("language", "system"), QLocale.system().name())
+    refresh_qt_translations()
     apply_app_theme(cfg)
     print(f"[yomuse-home] config: {CONFIG_PATH} "
           f"(exists={CONFIG_PATH.exists()}, "
           f"first_run_done={cfg.get('first_run_done')})")
     store = core.LinesStore(extra_enabled=cfg.get("extra_enabled", False),
-                            max_lines=core.lines_cap(cfg))
+                            max_lines=core.lines_cap(cfg),
+                            allowed_emotions=core.enabled_emotions(cfg))
     hub = state_server.StateHub()
     try:
         hub.last_lines_at = float(cfg.get("lines_last_received_at"))

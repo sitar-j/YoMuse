@@ -69,72 +69,227 @@ SIZE_SCALES = {"xsmall": 0.65, "small": 0.8, "medium": 1.0,
 # Independent named themes (1.10).  A theme is pure data: a colour
 # palette over the roles the UI actually paints with, plus the
 # dark/light "scheme" used where only two variants exist (combo
-# arrow icons, the avatar-name gradient defaults).  "dark" and
+# arrow icons, the avatar-name gradient defaults) and the matching
+# "family" ("dark"/"light") the selection UI groups by.  "dark" and
 # "light" reproduce the pre-theme palettes exactly, so an existing
 # dark/light setting maps onto the same-named preset unchanged.
 # "system" is not a theme: it resolves to dark or light by the OS.
+# "random" / "random_light" / "random_dark" are selections, not
+# themes: they re-pick a concrete theme at every app launch.
+#
+# Dark themes are tinted, never pure black: the base colours always
+# carry a hue (deep blue, plum, brown...), so switching themes is
+# perceptible even though every one of them is dark.
 THEME_ROLES = ("bg", "surface", "surface2", "hover", "border", "text",
                "muted", "accent", "accent2", "card", "pill",
                "stage1", "stage2", "stage3", "face_bg")
 
+
+def _theme(scheme, colors):
+    return {"scheme": scheme, "family": scheme, "colors": colors}
+
+
 THEMES = {
-    "dark": {
-        "scheme": "dark",
-        "colors": {
-            "bg": "#101218", "surface": "#1a1d27", "surface2": "#232733",
-            "hover": "#2c3247", "border": "#343a4d", "text": "#e8eaf0",
-            "muted": "#8b94b3", "accent": "#7a6ff0", "accent2": "#4fd8e8",
-            "card": "rgba(16,22,42,215)", "pill": "rgba(13,18,34,215)",
-            "stage1": "#0a0f20", "stage2": "#070a14", "stage3": "#0b0a1a",
-            "face_bg": "#05070f",
-        },
-    },
-    "light": {
-        "scheme": "light",
-        "colors": {
-            "bg": "#f4f6fb", "surface": "#ffffff", "surface2": "#e8edf7",
-            "hover": "#dbe4f5", "border": "#c3cede", "text": "#1c2333",
-            "muted": "#5d6a82", "accent": "#6558d3", "accent2": "#087f96",
-            "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
-            "stage1": "#eef3ff", "stage2": "#f7f9ff", "stage3": "#f3efff",
-            "face_bg": "#eef1f8",
-        },
-    },
-    "neon": {
-        "scheme": "dark",
-        "colors": {
-            "bg": "#05060a", "surface": "#0b0e18", "surface2": "#131a33",
-            "hover": "#1d2a52", "border": "#2c3d73", "text": "#eaf6ff",
-            "muted": "#7d8db0", "accent": "#ff2ea6", "accent2": "#00e5ff",
-            "card": "rgba(5,10,25,215)", "pill": "rgba(4,8,20,215)",
-            "stage1": "#030612", "stage2": "#05030f", "stage3": "#0d0218",
-            "face_bg": "#02030a",
-        },
-    },
-    "pastel": {
-        "scheme": "light",
-        "colors": {
-            "bg": "#fdf6f9", "surface": "#ffffff", "surface2": "#fdeef4",
-            "hover": "#fadcec", "border": "#eec9da", "text": "#43303e",
-            "muted": "#97798c", "accent": "#c2538f", "accent2": "#3f8ea6",
-            "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
-            "stage1": "#fdeef6", "stage2": "#fdfaff", "stage3": "#eef7fb",
-            "face_bg": "#fdf1f6",
-        },
-    },
-    "sunset": {
-        "scheme": "dark",
-        "colors": {
-            "bg": "#1d1216", "surface": "#2a1a20", "surface2": "#38232b",
-            "hover": "#4a2e38", "border": "#5c3d47", "text": "#fdeede",
-            "muted": "#c49a8d", "accent": "#ff7e47", "accent2": "#ffb347",
-            "card": "rgba(30,16,20,215)", "pill": "rgba(26,13,17,215)",
-            "stage1": "#170b12", "stage2": "#120a10", "stage3": "#1f0d14",
-            "face_bg": "#0f0609",
-        },
-    },
+    "dark": _theme("dark", {
+        "bg": "#101218", "surface": "#1a1d27", "surface2": "#232733",
+        "hover": "#2c3247", "border": "#343a4d", "text": "#e8eaf0",
+        "muted": "#8b94b3", "accent": "#7a6ff0", "accent2": "#4fd8e8",
+        "card": "rgba(16,22,42,215)", "pill": "rgba(13,18,34,215)",
+        "stage1": "#0a0f20", "stage2": "#070a14", "stage3": "#0b0a1a",
+        "face_bg": "#05070f",
+    }),
+    "neon": _theme("dark", {
+        "bg": "#070912", "surface": "#0d1122", "surface2": "#141b38",
+        "hover": "#1f2b57", "border": "#2e4078", "text": "#eaf6ff",
+        "muted": "#8294ba", "accent": "#ff2ea6", "accent2": "#00e5ff",
+        "card": "rgba(7,12,28,215)", "pill": "rgba(6,10,24,215)",
+        "stage1": "#05081a", "stage2": "#070514", "stage3": "#10031d",
+        "face_bg": "#04060f",
+    }),
+    "sunset": _theme("dark", {
+        "bg": "#1d1216", "surface": "#2a1a20", "surface2": "#38232b",
+        "hover": "#4a2e38", "border": "#5c3d47", "text": "#fdeede",
+        "muted": "#c49a8d", "accent": "#ff7e47", "accent2": "#ffb347",
+        "card": "rgba(30,16,20,215)", "pill": "rgba(26,13,17,215)",
+        "stage1": "#170b12", "stage2": "#120a10", "stage3": "#1f0d14",
+        "face_bg": "#0f0609",
+    }),
+    "moon": _theme("dark", {
+        "bg": "#151823", "surface": "#1e2231", "surface2": "#272c40",
+        "hover": "#323852", "border": "#3d435f", "text": "#e9ecf5",
+        "muted": "#9aa3bd", "accent": "#a8b8e8", "accent2": "#e8d9a0",
+        "card": "rgba(18,22,38,215)", "pill": "rgba(14,17,30,215)",
+        "stage1": "#10131f", "stage2": "#0c0f18", "stage3": "#12101f",
+        "face_bg": "#080a12",
+    }),
+    "architecture": _theme("dark", {
+        "bg": "#15171c", "surface": "#1f2229", "surface2": "#292d36",
+        "hover": "#353b47", "border": "#434a58", "text": "#eceef2",
+        "muted": "#9ba2ae", "accent": "#8fa6c9", "accent2": "#d8b36a",
+        "card": "rgba(18,20,26,215)", "pill": "rgba(14,16,21,215)",
+        "stage1": "#101216", "stage2": "#0c0e12", "stage3": "#12141a",
+        "face_bg": "#07080c",
+    }),
+    "catppuccin": _theme("dark", {
+        "bg": "#1e1e2e", "surface": "#313244", "surface2": "#45475a",
+        "hover": "#585b70", "border": "#6c7086", "text": "#cdd6f4",
+        "muted": "#a6adc8", "accent": "#cba6f7", "accent2": "#89dceb",
+        "card": "rgba(30,30,46,215)", "pill": "rgba(24,24,38,215)",
+        "stage1": "#181825", "stage2": "#11111b", "stage3": "#1e1e2e",
+        "face_bg": "#0d0d17",
+    }),
+    "nord": _theme("dark", {
+        "bg": "#2e3440", "surface": "#3b4252", "surface2": "#434c5e",
+        "hover": "#4c566a", "border": "#616e87", "text": "#eceff4",
+        "muted": "#b8c0d4", "accent": "#88c0d0", "accent2": "#a3be8c",
+        "card": "rgba(46,52,64,225)", "pill": "rgba(40,45,57,225)",
+        "stage1": "#272c38", "stage2": "#232833", "stage3": "#2b303d",
+        "face_bg": "#1d212b",
+    }),
+    "abyss": _theme("dark", {
+        "bg": "#0d1620", "surface": "#14222f", "surface2": "#1c2f42",
+        "hover": "#27435c", "border": "#35536e", "text": "#e6f2f5",
+        "muted": "#93adbb", "accent": "#38b6a5", "accent2": "#57c7e8",
+        "card": "rgba(10,20,30,215)", "pill": "rgba(8,16,25,215)",
+        "stage1": "#0a121c", "stage2": "#070d15", "stage3": "#0a1520",
+        "face_bg": "#04090f",
+    }),
+    "plum": _theme("dark", {
+        "bg": "#1c1420", "surface": "#291d2e", "surface2": "#362639",
+        "hover": "#46324a", "border": "#594360", "text": "#f3e9f2",
+        "muted": "#bd9fb8", "accent": "#d98ac2", "accent2": "#9a86e8",
+        "card": "rgba(24,16,28,215)", "pill": "rgba(20,13,24,215)",
+        "stage1": "#150e19", "stage2": "#100a13", "stage3": "#180f1e",
+        "face_bg": "#0a060d",
+    }),
+    "espresso": _theme("dark", {
+        "bg": "#1a130e", "surface": "#261b13", "surface2": "#33251a",
+        "hover": "#453223", "border": "#5a4330", "text": "#f5ead9",
+        "muted": "#c2a582", "accent": "#e09f5a", "accent2": "#e8c87a",
+        "card": "rgba(24,17,12,215)", "pill": "rgba(20,14,10,215)",
+        "stage1": "#130d09", "stage2": "#0f0a07", "stage3": "#17100b",
+        "face_bg": "#080503",
+    }),
+    "light": _theme("light", {
+        "bg": "#f4f6fb", "surface": "#ffffff", "surface2": "#e8edf7",
+        "hover": "#dbe4f5", "border": "#c3cede", "text": "#1c2333",
+        "muted": "#5d6a82", "accent": "#6558d3", "accent2": "#087f96",
+        "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
+        "stage1": "#eef3ff", "stage2": "#f7f9ff", "stage3": "#f3efff",
+        "face_bg": "#eef1f8",
+    }),
+    "pastel": _theme("light", {
+        "bg": "#fdf6f9", "surface": "#ffffff", "surface2": "#fdeef4",
+        "hover": "#fadcec", "border": "#eec9da", "text": "#43303e",
+        "muted": "#97798c", "accent": "#c2538f", "accent2": "#3f8ea6",
+        "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
+        "stage1": "#fdeef6", "stage2": "#fdfaff", "stage3": "#eef7fb",
+        "face_bg": "#fdf1f6",
+    }),
+    "spring": _theme("light", {
+        "bg": "#f6faf0", "surface": "#ffffff", "surface2": "#eaf3df",
+        "hover": "#ddefc9", "border": "#c6dcb0", "text": "#26331f",
+        "muted": "#64755a", "accent": "#4e8f3a", "accent2": "#d4699e",
+        "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
+        "stage1": "#eef7e2", "stage2": "#f9fdf4", "stage3": "#fdf0f5",
+        "face_bg": "#f2f7ea",
+    }),
+    "summer": _theme("light", {
+        "bg": "#fdf9ec", "surface": "#ffffff", "surface2": "#fdeecb",
+        "hover": "#fce3a1", "border": "#ecd28f", "text": "#38331a",
+        "muted": "#7d744e", "accent": "#c77400", "accent2": "#1a93c9",
+        "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
+        "stage1": "#fdf3d0", "stage2": "#fffaf0", "stage3": "#e8f6fd",
+        "face_bg": "#fdf6da",
+    }),
+    "autumn": _theme("light", {
+        "bg": "#faf3ea", "surface": "#fffdf8", "surface2": "#f3e3cf",
+        "hover": "#eccfa9", "border": "#dcbd93", "text": "#3a2718",
+        "muted": "#86644a", "accent": "#b95c1e", "accent2": "#7a7d2a",
+        "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
+        "stage1": "#f7e8d2", "stage2": "#fdf8ef", "stage3": "#f3e9d2",
+        "face_bg": "#f7ecdc",
+    }),
+    "winter": _theme("light", {
+        "bg": "#f2f5f9", "surface": "#ffffff", "surface2": "#e2eaf3",
+        "hover": "#cfdeee", "border": "#b3c6da", "text": "#1f2c3d",
+        "muted": "#5f7288", "accent": "#3a6ea8", "accent2": "#2a9db8",
+        "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
+        "stage1": "#e6eef7", "stage2": "#f8fafc", "stage3": "#eceff7",
+        "face_bg": "#e9eff6",
+    }),
+    "aqua": _theme("light", {
+        "bg": "#effafa", "surface": "#ffffff", "surface2": "#d9f2f0",
+        "hover": "#bdeae4", "border": "#97d5cc", "text": "#14332f",
+        "muted": "#4f7a74", "accent": "#0e8577", "accent2": "#1a6fd4",
+        "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
+        "stage1": "#ddf5f2", "stage2": "#f6fdfc", "stage3": "#e2f0fb",
+        "face_bg": "#e4f6f3",
+    }),
+    "forest": _theme("light", {
+        "bg": "#f0f5ec", "surface": "#fcfef9", "surface2": "#e0ecd6",
+        "hover": "#cde3ba", "border": "#aec79b", "text": "#1e3016",
+        "muted": "#5c7350", "accent": "#3e7a26", "accent2": "#a86a12",
+        "card": "rgba(255,255,255,225)", "pill": "rgba(252,254,249,225)",
+        "stage1": "#e6f0da", "stage2": "#f8fbf2", "stage3": "#eef0da",
+        "face_bg": "#e9f2df",
+    }),
+    "sakura": _theme("light", {
+        "bg": "#fdf3f5", "surface": "#ffffff", "surface2": "#fbe4ea",
+        "hover": "#f7cfdb", "border": "#edaec2", "text": "#3d2230",
+        "muted": "#8f6274", "accent": "#c2437f", "accent2": "#5a7fc2",
+        "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
+        "stage1": "#fce8ee", "stage2": "#fff8fa", "stage3": "#f3e8fb",
+        "face_bg": "#fbeef2",
+    }),
+    "sand": _theme("light", {
+        "bg": "#faf6ee", "surface": "#fffdf7", "surface2": "#f1e8d5",
+        "hover": "#e7d9ba", "border": "#d3bf98", "text": "#38301e",
+        "muted": "#7d7050", "accent": "#a86f14", "accent2": "#4a7a8c",
+        "card": "rgba(255,255,255,225)", "pill": "rgba(255,253,247,225)",
+        "stage1": "#f5edd9", "stage2": "#fdfaf2", "stage3": "#f0ead9",
+        "face_bg": "#f6efe0",
+    }),
 }
 THEME_NAMES = tuple(THEMES)
+THEME_FAMILIES = ("dark", "light")
+# Stored selections that are not concrete themes: "system" follows
+# the OS, the random ones re-pick at every launch.
+THEME_RANDOM_SELECTIONS = ("random", "random_light", "random_dark")
+THEME_SELECTIONS = THEME_NAMES + ("system",) + THEME_RANDOM_SELECTIONS
+
+
+def themes_in_family(family):
+    """Theme names belonging to a family ("dark"/"light"), in
+    definition order."""
+    return [name for name, theme in THEMES.items()
+            if theme["family"] == family]
+
+
+def theme_family(name):
+    """"dark"/"light" family of a theme name (dark when unknown)."""
+    theme = THEMES.get(name)
+    return theme["family"] if theme else "dark"
+
+
+def resolve_theme_name(selection, system_scheme="dark", rng=None):
+    """Resolve a stored theme selection to a concrete THEMES key.
+
+    A preset name resolves to itself.  "random" picks any theme,
+    "random_light" / "random_dark" pick within that family (the app
+    resolves once per launch, so a random selection changes theme
+    every start).  "system" \u2014 and anything unknown \u2014 resolves
+    by the OS scheme ("dark"/"light")."""
+    if selection in THEMES:
+        return selection
+    pick = (rng or random).choice
+    if selection == "random":
+        return pick(list(THEMES))
+    if selection == "random_light":
+        return pick(themes_in_family("light"))
+    if selection == "random_dark":
+        return pick(themes_in_family("dark"))
+    return "light" if system_scheme == "light" else "dark"
 
 
 def theme_definition(name):
@@ -230,6 +385,39 @@ LOGO_GRADIENT_DEFAULTS = {
 }
 
 
+def frame_step_color(accent, accent2, t, period=1.25):
+    """Border colour for the avatar frame's activity effect.
+
+    While the avatar is thinking / speaking (or an animation is
+    playing under the animation treatment), the frame colour does
+    not drift: it switches in discrete steps, one step per
+    ``period`` seconds, so the change is obvious at a glance.  The
+    steps are hues rotated from the theme's two accent colours
+    (theme-relative, so it sits well with any palette): the two
+    accent hues, then each shifted by a quarter and a half turn.
+    Saturation / value follow the brighter accent, floored so the
+    colour stays clearly visible on any theme.  Pure function of
+    (accent, accent2, t): the same t always yields the same colour,
+    and the colour is constant within a step."""
+    import colorsys
+    def _hsv(value):
+        r, g, b = (channel / 255.0 for channel in _hex_to_rgb(value))
+        return colorsys.rgb_to_hsv(r, g, b)
+    try:
+        h1, s1, v1 = _hsv(accent)
+        h2, s2, v2 = _hsv(accent2)
+    except Exception:
+        return accent
+    sat = min(1.0, max(s1, s2, 0.55))
+    val = min(1.0, max(v1, v2, 0.85))
+    hues = [h1, h2, (h1 + 0.25) % 1.0, (h2 + 0.25) % 1.0,
+            (h1 + 0.5) % 1.0, (h2 + 0.5) % 1.0]
+    step = int(max(0.0, t) // period) % len(hues)
+    r, g, b = colorsys.hsv_to_rgb(hues[step], sat, val)
+    return "#%02x%02x%02x" % (round(r * 255), round(g * 255),
+                              round(b * 255))
+
+
 def logo_gradient_stops(cfg, scheme):
     """Three (r, g, b) stops for the avatar-name gradient.
 
@@ -254,6 +442,31 @@ def logo_gradient_stops(cfg, scheme):
 # Windows logon auto-start via the per-user Run key (HKCU, no admin).
 AUTOSTART_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 AUTOSTART_VALUE_NAME = "YoMuse"
+
+
+# --------------------------------------- Qt standard-dialog locale
+# Qt's own dialogs (QFontDialog, QColorDialog, standard buttons...)
+# do not follow the app's i18n; they use Qt's qtbase translations,
+# chosen by locale name.  Map the app's language setting to the
+# locale name whose qtbase_<locale>.qm the app should load.
+QT_LOCALE_BY_LANGUAGE = {
+    "ja": "ja_JP", "en": "en_US", "zh-CN": "zh_CN", "zh-TW": "zh_TW",
+    "ko": "ko_KR", "es": "es_ES", "fr": "fr_FR", "de": "de_DE",
+    "pt": "pt_PT", "it": "it_IT",
+}
+
+
+def qt_translation_locale(language, system_locale_name=""):
+    """Qt locale name for the app's language setting.
+
+    An explicit app language maps to its canonical Qt locale; the
+    "system" setting (and anything unknown) uses the OS locale
+    name as reported by QLocale.system().name() (e.g. "ja_JP"),
+    falling back to Japanese, the app's source language."""
+    if language in QT_LOCALE_BY_LANGUAGE:
+        return QT_LOCALE_BY_LANGUAGE[language]
+    name = str(system_locale_name or "").strip()
+    return name or "ja_JP"
 
 
 def autostart_command(executable, script_path=None, frozen=False):
@@ -363,7 +576,7 @@ DEFAULT_CONFIG = {
                                "zigzag", "edge_scan"]},
     "transition": {"effects": ["crossfade"], "duration_ms": 200},
     "appearance": {
-        "theme": "system",  # dark | light | system
+        "theme": "system",  # preset name | system | random(_light/_dark)
         "show": {"logo": True, "clock": True, "date": True,
                  "weather": True, "message": True, "status": True,
                  "emotion_buttons": True, "settings_buttons": True},
@@ -522,10 +735,10 @@ def load_config(path=None):
     transition.pop("effect", None)
 
     appearance = cfg.setdefault("appearance", {})
-    # Theme (1.10): named presets plus "system".  The old dark/light
-    # values are preset names now, so existing settings carry over
-    # with no appearance change.
-    if appearance.get("theme") not in THEME_NAMES + ("system",):
+    # Theme (1.10): named presets plus the "system" / random
+    # selections.  The old dark/light values are preset names now,
+    # so existing settings carry over with no appearance change.
+    if appearance.get("theme") not in THEME_SELECTIONS:
         appearance["theme"] = "system"
     show = appearance.setdefault("show", {})
     for key in DEFAULT_CONFIG["appearance"]["show"]:
@@ -656,7 +869,7 @@ def _repair_duplicate_ids(lines):
     return lines
 
 
-def normalize_line(raw, extra_enabled=False):
+def normalize_line(raw, extra_enabled=False, allowed_emotions=None):
     """Validate one incoming line dict; return normalized or None.
 
     Normalized shape: id / text / emotion / category / conditions
@@ -691,7 +904,14 @@ def normalize_line(raw, extra_enabled=False):
     if not text or len(text) > 200:
         return None
     emotion = raw.get("emotion", "neutral")
-    allowed = EMOTIONS + (EXTRA_EMOTIONS if extra_enabled else [])
+    if allowed_emotions is not None:
+        # The effective enabled set (enabled_emotions): a line
+        # tagged with an emotion outside it — e.g. one the user has
+        # since disabled — falls back to neutral, exactly like an
+        # unknown emotion.
+        allowed = list(allowed_emotions)
+    else:
+        allowed = EMOTIONS + (EXTRA_EMOTIONS if extra_enabled else [])
     if emotion not in allowed:
         emotion = "neutral"
     scene = raw.get("scene", "any")
@@ -963,6 +1183,33 @@ def window_title_is_transient(title):
     return bool(_HOST_TITLE_RE.match(title))
 
 
+# How long the one-liner monitor launch waits for the main chat
+# window to be captured before going ahead anyway (seconds).  It
+# exceeds the chat watcher's own search deadline (15 s), so by the
+# time a deferred monitor launch fires, the watcher has either
+# captured the chat window or given up — the two windows can no
+# longer be confused for each other.
+MONITOR_LAUNCH_CHAT_TIMEOUT = 20.0
+
+
+def monitor_launch_decision(chat_capture_pending, chat_deadline, now):
+    """Whether the one-liner monitor window may launch now.
+
+    The chat and monitor windows are both Chromium app windows with
+    (initially) near-identical titles, so launching them back to
+    back made their watchers race: the monitor window could be
+    placed at the chat window's remembered geometry and the chat
+    window itself never captured.  The launches are therefore
+    serialised: while the main chat window's capture is pending
+    (and its deadline has not passed), a monitor launch defers;
+    once the chat window is captured — or the deadline passes, so
+    a missing capture can never block the monitor forever — it
+    proceeds.  Returns "defer" or "launch"."""
+    if chat_capture_pending and now < chat_deadline:
+        return "defer"
+    return "launch"
+
+
 # One-liner library/posting settings shared by every settings
 # profile.  Profiles capture the remaining settings, including the
 # one-liner mode and display interval (line_interval_sec).
@@ -1134,9 +1381,17 @@ def current_profile_name(cfg):
 class LinesStore:
     """Hitokoto lines with lock protection and shuffle-bag picking."""
 
-    def __init__(self, path=None, extra_enabled=False, max_lines=None):
+    def __init__(self, path=None, extra_enabled=False, max_lines=None,
+                 allowed_emotions=None):
         self.path = Path(path) if path else HERE / "lines.json"
         self.extra_enabled = extra_enabled
+        # The effective enabled emotion set (core.enabled_emotions)
+        # the receiver validates against; None keeps the legacy
+        # extra_enabled behaviour.  The app refreshes this whenever
+        # the emotion settings change.
+        self.allowed_emotions = (list(allowed_emotions)
+                                 if allowed_emotions is not None
+                                 else None)
         try:
             self.max_lines = int(max_lines)
         except (TypeError, ValueError):
@@ -1147,12 +1402,17 @@ class LinesStore:
             data = load_json(HERE / "lines.default.json",
                              {"version": 1, "lines": []})
         self.lines = _repair_duplicate_ids(
-            [l for l in (normalize_line(x, extra_enabled)
+            [l for l in (self._normalize(x)
                          for x in data.get("lines", [])) if l])
         self.seen_hashes = list(data.get("seen_hashes", []))
         self._bag = []
         self._bag_cycle = set()
         self._last_id = None
+
+    def _normalize(self, raw):
+        return normalize_line(
+            raw, self.extra_enabled,
+            allowed_emotions=getattr(self, "allowed_emotions", None))
 
     def save(self):
         save_json(self.path, {"version": 1, "lines": self.lines,
@@ -1189,7 +1449,7 @@ class LinesStore:
         return removed
 
     def add(self, raw):
-        line = normalize_line(raw, self.extra_enabled)
+        line = self._normalize(raw)
         if not line:
             return None
         if any(l["text"] == line["text"] for l in self.lines):
@@ -1235,7 +1495,7 @@ class LinesStore:
                         and "conditions" not in raw
                         and "scene" not in raw):
                     merged["conditions"], merged["scene"] = [], "any"
-                new = normalize_line(merged, self.extra_enabled)
+                new = self._normalize(merged)
                 if not new:
                     return False
                 new["locked"] = l["locked"]
@@ -1272,7 +1532,7 @@ class LinesStore:
                         "trimmed": 0, "already_seen": True}
             self.seen_hashes.append(source_hash)
         """Import with lock protection. Returns report dict."""
-        incoming = [l for l in (normalize_line(x, self.extra_enabled)
+        incoming = [l for l in (self._normalize(x)
                                 for x in raw_list) if l]
         locked_texts = {l["text"] for l in self.lines if l["locked"]}
         report = {"added": 0, "skipped_duplicate": 0,
@@ -1696,9 +1956,14 @@ def _prompt_language(cfg):
     return language if language in LANGUAGE_NAMES else "ja"
 
 
-def _emotion_id_list(extra_enabled):
-    ids = EMOTIONS + (EXTRA_EMOTIONS if extra_enabled else [])
-    return " / ".join(ids)
+def _emotion_id_list(cfg):
+    """The emotion list baked into the posting prompts: the
+    EFFECTIVE enabled set (enabled_emotions) — the standard five,
+    the Extra master switch, and the per-emotion enable flags all
+    applied.  What the prompt lists is exactly what the app can
+    use, so enabling one more emotion changes the list (and the
+    snapshot below notices)."""
+    return " / ".join(enabled_emotions(cfg))
 
 
 def _interval_text(schedule, language):
@@ -1796,7 +2061,7 @@ def definition_prompt(cfg):
     language = _prompt_language(cfg)
     interval = _interval_text(schedule, language)
     count = schedule["count"]
-    emotions = _emotion_id_list(cfg.get('extra_enabled', False))
+    emotions = _emotion_id_list(cfg)
     if language != "ja":
         return f"""This chat is for YoMuse Home (an avatar display app).
 Please regularly create and post one-line messages for the avatar "{cfg['avatar_name']}".
@@ -1849,15 +2114,18 @@ def change_prompt(cfg):
     language = _prompt_language(cfg)
     interval = _interval_text(schedule, language)
     count = schedule["count"]
+    emotions = _emotion_id_list(cfg)
     if language != "ja":
         return f"""Please change the recurring YoMuse Home posts.
 Frequency: every {interval} / Count: {count} lines each time / Mode: {lines_mode(cfg)}
 Keep the same post format and rules (JSON lines with text / emotion / category / conditions / scope, posted directly as chat text).
+- emotion must be one of: {emotions}
 {_mode_rule(cfg, language)}
 After changing it, post one test message."""
     return f"""YoMuse Home 連携の定期投稿を変更してください。
 頻度: {interval}ごと / 件数: 1回に{count}件 / モード: {lines_mode(cfg)}
 投稿形式とルールは今まで通りです（text / emotion / category / conditions / scope のJSONを、チャットへ直接投稿）。
+- emotion は次のいずれか: {emotions}
 {_mode_rule(cfg, language)}
 変更が終わったらテスト投稿を1回してください。"""
 
@@ -1874,7 +2142,7 @@ def download_prompt(cfg):
     schedule = lines_schedule(cfg)
     language = _prompt_language(cfg)
     count = schedule["count"]
-    emotions = _emotion_id_list(cfg.get('extra_enabled', False))
+    emotions = _emotion_id_list(cfg)
     if language != "ja":
         return f"""Please create {count} one-line messages for the avatar "{cfg['avatar_name']}"
 and make them available as a downloadable JSON file (lines.json).
@@ -1903,7 +2171,7 @@ JSONファイル（lines.json）としてダウンロードできるようにし
 def initial_lines_prompt(cfg):
     language = _prompt_language(cfg)
     name = cfg.get("avatar_name") or ("アバター" if language == "ja" else "Avatar")
-    emotions = _emotion_id_list(cfg.get('extra_enabled', False))
+    emotions = _emotion_id_list(cfg)
     if language != "ja":
         return f"""This is the initial one-line setup for a YoMuse Home avatar.
 Please create 20 one-line messages to display on the gadget for the avatar "{name}" now.
@@ -2012,27 +2280,46 @@ def prompt_snapshot(cfg):
             "lines_count": schedule["count"],
             "lines_mode": lines_mode(cfg),
             "avatar_name": cfg.get("avatar_name"),
-            "extra_enabled": bool(cfg.get("extra_enabled"))}
+            "extra_enabled": bool(cfg.get("extra_enabled")),
+            # The effective enabled emotion set baked into the
+            # prompt's emotion list (1.10).  Older snapshots do not
+            # have this key; the comparisons below only look at the
+            # keys a snapshot actually carries, so they stay sane.
+            "emotions": enabled_emotions(cfg)}
 
 
 def prompt_mismatch(cfg):
     snap = cfg.get("lines_prompt_generated_with")
     if not snap:
         return False
-    return snap != prompt_snapshot(cfg)
+    current = prompt_snapshot(cfg)
+    # Compare key by key over the keys the snapshot carries: a
+    # snapshot recorded before a key existed must not mismatch
+    # forever just because the key is missing from it.
+    return any(key in current and snap[key] != current[key]
+               for key in snap)
 
 
 def prompt_emotion_mismatch(cfg):
     """True when the emotion set recorded at prompt-issue time differs
-    from the current one (Extra感情 toggled since).  The prompt's
-    emotion list is baked in at issue time, so the posting chat keeps
-    using the old set until it is re-registered with the change
-    prompt.  Snapshots without the key (never recorded) do not count.
+    from the current effective set.  The prompt's emotion list is
+    baked in at issue time, so the posting chat keeps using the old
+    set until it is re-registered with the change prompt.
+
+    Snapshots recorded with the effective set (1.10+) compare sets,
+    so enabling or disabling a single emotion (Extra master switch
+    or one emotion_enabled flag) is a difference.  Older snapshots
+    carry only the Extra master switch and compare that.  Snapshots
+    with neither key (never recorded) do not count.
     """
     snap = cfg.get("lines_prompt_generated_with")
-    if not snap or "extra_enabled" not in snap:
+    if not snap:
         return False
-    return bool(snap["extra_enabled"]) != bool(cfg.get("extra_enabled"))
+    if isinstance(snap.get("emotions"), list):
+        return set(snap["emotions"]) != set(enabled_emotions(cfg))
+    if "extra_enabled" in snap:
+        return bool(snap["extra_enabled"]) != bool(cfg.get("extra_enabled"))
+    return False
 
 
 # ------------------------------------------------------- emotion images
