@@ -227,8 +227,8 @@ class LoopSeamFade(unittest.TestCase):
 
         self.canvas.cycle_callback = swap
         self.canvas._movie_frame_changed(0)
-        # The normal image transition covers an image change; the
-        # seam fade must not be started on top of it.
+        # An image change is covered by set_image itself (its slot
+        # fade); the seam fade must not be started on top of it.
         self.assertIsNone(self.canvas._seam_pixmap)
 
     def test_no_fade_without_wrap(self):
@@ -298,6 +298,55 @@ class DisplayFormTests(unittest.TestCase):
         self.canvas.flow_mode = False
         self.assertEqual(self.canvas.form_mode, "still")
         self.assertFalse(self.canvas.flow_mode)
+
+
+class SlotFadeSwitchTests(unittest.TestCase):
+    """Round-3 #22/#28: a state-slot switch under the animation
+    treatment runs the slot's DEDICATED crossfade — the fade
+    overlay at 500 ms — never the configured general transition
+    effect/duration (which round 2 mistakenly routed it through,
+    so the speaking slot wiped/zoomed at the user's transition
+    settings)."""
+
+    def setUp(self):
+        self.now = 4000.0
+        self._real_time = effects.time.time
+        effects.time.time = lambda: self.now
+        self.canvas = effects.FaceCanvas()
+        self.canvas.form_mode = "animation"
+        # A configured general effect + duration that must NOT be
+        # used for the slot switch.
+        self.canvas.transition_effects = ["wipe"]
+        self.canvas.transition_ms = 3000
+        self.canvas.set_image("a.png", instant=True)
+
+    def tearDown(self):
+        effects.time.time = self._real_time
+
+    def test_fade_duration_is_500ms(self):
+        self.assertEqual(effects.SLOT_FADE_MS, 500)
+        self.assertEqual(effects.SEAM_FADE_MS, 500)
+
+    def test_slot_fade_uses_overlay_not_general_transition(self):
+        outgoing = self.canvas._current
+        self.canvas.set_image("b.png", slot_fade=True)
+        # No general transition was armed (no outgoing snapshot
+        # for the wipe/zoom machinery)...
+        self.assertTrue(self.canvas._previous.isNull())
+        # ...the dedicated overlay carries the outgoing frame and
+        # decays over SLOT_FADE_MS.
+        self.assertIs(self.canvas._seam_pixmap, outgoing)
+        self.assertEqual(self.canvas._seam_fade_opacity(), 1.0)
+        self.now += effects.SLOT_FADE_MS / 2000.0
+        self.assertAlmostEqual(self.canvas._seam_fade_opacity(), 0.5)
+        self.now += effects.SLOT_FADE_MS / 1000.0
+        self.assertEqual(self.canvas._seam_fade_opacity(), 0.0)
+        self.assertIsNone(self.canvas._seam_pixmap)
+
+    def test_plain_change_still_uses_general_transition(self):
+        self.canvas.set_image("b.png")
+        self.assertFalse(self.canvas._previous.isNull())
+        self.assertIsNone(self.canvas._seam_pixmap)
 
 
 if __name__ == "__main__":

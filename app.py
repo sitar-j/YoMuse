@@ -84,19 +84,22 @@ def image_slot_label(slot):
 
 
 THEME_LABELS = {
-    "dark": "ダーク", "neon": "ネオン", "sunset": "夕焼け",
-    "moon": "ムーン", "architecture": "アーキテクチャ",
-    "catppuccin": "Catppuccin", "nord": "Nord", "abyss": "アビス",
-    "plum": "プラム", "espresso": "エスプレッソ",
-    "light": "ライト", "pastel": "パステル", "spring": "スプリング",
-    "summer": "サマー", "autumn": "オータム", "winter": "ウィンター",
-    "aqua": "アクア", "forest": "フォレスト", "sakura": "サクラ",
-    "sand": "サンド",
+    "dark": "Dark", "neon": "Neon", "sunset": "Sunset",
+    "moss": "Moss", "abyss": "Abyss", "nord": "Nord",
+    "plum": "Plum", "espresso": "Espresso",
+    "light": "Light", "sakura": "Sakura", "sand": "Sand",
+    "autumn": "Autumn", "aqua": "Aqua", "forest": "Forest",
+    "snow": "Snow",
 }
 
 
 def theme_label(name):
-    return tr(THEME_LABELS.get(name, name))
+    # Theme names are unified in English in every UI language
+    # (round-3 #26, J's call): the old list mixed katakana with
+    # two Latin-script names (Catppuccin / Nord), which read as
+    # inconsistent — so all of them are English, deliberately NOT
+    # passed through tr().
+    return THEME_LABELS.get(name, name)
 
 
 def theme_selection_label(selection):
@@ -331,10 +334,29 @@ def app_stylesheet(cfg):
     """
 
 
+# The concrete theme most recently applied to the running app
+# (apply_app_theme records it).  The settings dialog's 「現在」
+# reads this — NOT a resolution of the dialog's pending selection
+# (round-3 #24: the two labels moved together because 「現在」
+# resolved whatever the dropdowns currently held, so it never
+# answered the question it exists for — which theme am I actually
+# looking at, e.g. what a random selection picked at launch).
+_APPLIED_THEME = {"name": None}
+
+
+def applied_theme_name(cfg):
+    """The concrete theme actually applied right now: the one
+    apply_app_theme last put on the app (resolved at launch, or at
+    the last Apply/Save that applied one).  Falls back to
+    resolving the config when nothing has been applied yet."""
+    return _APPLIED_THEME["name"] or resolved_theme(cfg)
+
+
 def apply_app_theme(cfg):
     app = QApplication.instance()
     if app is not None:
         app.setStyleSheet(app_stylesheet(cfg))
+        _APPLIED_THEME["name"] = resolved_theme(cfg)
 
 
 _QT_TRANSLATORS = []
@@ -2117,16 +2139,16 @@ class SettingsDialog(QDialog):
     def _refresh_theme_state_label(self):
         if not hasattr(self, "theme_state_label"):
             return
-        # "Currently applied" = what the pending selection resolves
-        # to (for random/system, the launch-time resolution).
-        probe = dict(self.cfg)
-        probe["appearance"] = {
-            **self.cfg.get("appearance", {}),
-            "theme": self._theme_selection}
+        # 「選択」 follows the dropdowns (the pending selection);
+        # 「現在」 is the theme actually applied to the app right
+        # now (applied_theme_name — the launch resolution, or the
+        # last Apply/Save).  Changing a dropdown must not move
+        # 「現在」 (#24); it moves only when a theme is applied,
+        # and _save refreshes this label right after applying.
         self.theme_state_label.setText(tr(
             "選択: {selected} ／ 現在: {current}",
             selected=theme_selection_label(self._theme_selection),
-            current=theme_label(resolved_theme(probe))))
+            current=theme_label(applied_theme_name(self.cfg))))
 
     def _design_tab(self):
         w = QWidget(); layout = QVBoxLayout(w)
@@ -2203,19 +2225,22 @@ class SettingsDialog(QDialog):
         # one group (1.10): the old separate 表示する項目 group
         # duplicated this group's item list, and its grid made the
         # tab force horizontal scrolling.  The rows form one grid
-        # with shared columns: the item name, its font status right
-        # beside it, the buttons following the status, and — on the
-        # RIGHT side of the row — the show/hide checkbox carrying
-        # its own visible label 「表示」 (J's decision: a bare
-        # checkbox at the head of the row read as a meaningless
-        # selection box).  The show items that are not font targets
-        # （日付 / 状態表示 / 設定ボタン） get name + labelled
-        # 表示 rows in the same grid, so every row's columns line
-        # up.  The slack goes to a trailing stretch column, not
-        # between status and buttons.  The avatar name (logo)
-        # takes gradient start/end colours instead of one colour.
-        # Unset targets keep the size-scale sizing and theme
-        # colours.
+        # with shared columns (round-3 #27): the item name, then
+        # the EFFECTIVE font family and size in separate columns —
+        # always the real values in force (the built-in default's
+        # own name/size for an untouched target), never a bare
+        # 「既定」 — then the buttons, then the show/hide checkbox
+        # immediately after the button cluster (buttons + 表示
+        # read as one group; the slack goes to a trailing stretch
+        # column at the row's far right, not into a dead void
+        # between the buttons and the checkbox).  The checkbox's
+        # label states the state in words: 「表示」 when checked,
+        # 「非表示」 when not.  The show items that are not font
+        # targets （日付 / 状態表示 / 設定ボタン） get name +
+        # labelled 表示 rows in the same grid, so every row's
+        # columns line up.  The avatar name (logo) takes gradient
+        # start/end colours instead of one colour.  Unset targets
+        # keep the size-scale sizing and theme colours.
         fonts_group = make_group(tr("表示とフォント"))
         fonts_layout = QGridLayout(fonts_group)
         self.appearance_show = {}
@@ -2229,27 +2254,40 @@ class SettingsDialog(QDialog):
                     self.appearance_fonts[target] = entry
         self.font_status = {}
         self.font_buttons = {}
+
+        def show_check(key):
+            check = QCheckBox()
+            check.setToolTip(tr("この項目を表示するかどうか"))
+            check.setChecked(show.get(key, True))
+            check.toggled.connect(
+                lambda on, c=check: c.setText(
+                    tr("表示") if on else tr("非表示")))
+            check.setText(tr("表示") if check.isChecked()
+                          else tr("非表示"))
+            self.appearance_show[key] = check
+            return check
+
         row_idx = 0
         for key, label in [
                 ("logo", tr("アバター名")), ("clock", tr("時計")),
                 ("weather", tr("天気")), ("message", tr("ひとこと")),
                 ("emotion_buttons", tr("感情ボタン"))]:
-            check = QCheckBox(tr("表示"))
-            check.setToolTip(tr("この項目を表示するかどうか"))
-            check.setChecked(show.get(key, True))
-            self.appearance_show[key] = check
+            check = show_check(key)
             fonts_layout.addWidget(QLabel(label), row_idx, 0)
-            status = QLabel("")
-            status.setMinimumWidth(0)
-            self.font_status[key] = status
-            fonts_layout.addWidget(status, row_idx, 1)
+            family_label = QLabel("")
+            family_label.setMinimumWidth(170)
+            size_label = QLabel("")
+            size_label.setMinimumWidth(86)
+            self.font_status[key] = (family_label, size_label)
+            fonts_layout.addWidget(family_label, row_idx, 1)
+            fonts_layout.addWidget(size_label, row_idx, 2)
             font_btn = QPushButton(tr("フォント"))
             font_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             font_btn.setToolTip(tr("フォント（種類・大きさ・太字・斜体）を選ぶ"))
             font_btn.clicked.connect(
                 lambda _=False, k=key: self._pick_font(k))
             self.font_buttons[key] = font_btn
-            fonts_layout.addWidget(font_btn, row_idx, 2)
+            fonts_layout.addWidget(font_btn, row_idx, 3)
             if key == "logo":
                 color_cell = QWidget()
                 color_row = QHBoxLayout(color_cell)
@@ -2270,7 +2308,7 @@ class SettingsDialog(QDialog):
                 end_btn.clicked.connect(
                     lambda _=False: self._pick_gradient_color("gradient_end"))
                 color_row.addWidget(end_btn)
-                fonts_layout.addWidget(color_cell, row_idx, 3)
+                fonts_layout.addWidget(color_cell, row_idx, 4)
             else:
                 color_btn = QPushButton(tr("文字色"))
                 color_btn.setSizePolicy(
@@ -2278,85 +2316,97 @@ class SettingsDialog(QDialog):
                 color_btn.setToolTip(tr("文字の色を選ぶ"))
                 color_btn.clicked.connect(
                     lambda _=False, k=key: self._pick_text_color(k))
-                fonts_layout.addWidget(color_btn, row_idx, 3)
+                fonts_layout.addWidget(color_btn, row_idx, 4)
             reset_btn = QPushButton(tr("リセット"))
             reset_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             reset_btn.setToolTip(tr("この項目のフォント・色を既定に戻す"))
             reset_btn.clicked.connect(
                 lambda _=False, k=key: self._reset_font(k))
-            fonts_layout.addWidget(reset_btn, row_idx, 4)
+            fonts_layout.addWidget(reset_btn, row_idx, 5)
             fonts_layout.addWidget(check, row_idx, 6)
             self._refresh_font_status(key)
             row_idx += 1
         for key, label in [("date", tr("日付")), ("status", tr("状態表示")),
                            ("settings_buttons", tr("設定ボタン"))]:
-            check = QCheckBox(tr("表示"))
-            check.setToolTip(tr("この項目を表示するかどうか"))
-            check.setChecked(show.get(key, True))
-            self.appearance_show[key] = check
+            check = show_check(key)
             fonts_layout.addWidget(QLabel(label), row_idx, 0)
             fonts_layout.addWidget(check, row_idx, 6)
             row_idx += 1
-        # Slack lands between the button zone and the right-side
-        # 表示 checkbox, never between the status text and the
-        # buttons it belongs to.
-        fonts_layout.setColumnStretch(5, 1)
+        # Slack lands in the trailing column, after the 表示
+        # checkbox — the buttons and the checkbox stay one group.
+        fonts_layout.setColumnStretch(7, 1)
         layout.addWidget(fonts_group)
         layout.addStretch(1)
         return scroll_wrap(w)
 
     # -- custom fonts (design tab)
+    def _fonts_probe_cfg(self):
+        """self.cfg with the dialog's in-progress font overrides
+        in place of the saved ones, so effective values resolve
+        against what the user is looking at right now."""
+        probe = dict(self.cfg)
+        probe["appearance"] = {
+            **self.cfg.get("appearance", {}),
+            "fonts": self.appearance_fonts}
+        return probe
+
+    def _default_font_family(self):
+        """The app's runtime default font family — the family an
+        untouched target is really rendered in."""
+        app = QApplication.instance()
+        return app.font().family() if app is not None else ""
+
+    def _effective_font(self, key):
+        return core.effective_font(
+            self._fonts_probe_cfg(), key, self._default_font_family())
+
     def _refresh_font_status(self, key):
-        """Row status: the current font family name and size (and
-        the newly picked ones right after a pick), with every
-        colour code rendered IN that colour — the hex text itself
-        is coloured, per J's preference over a swatch."""
-        label = getattr(self, "font_status", {}).get(key)
-        if label is None:
+        """Row status (#27): the EFFECTIVE font, always — family
+        in its own column, size in the next, resolved over the
+        built-in default, so an untouched target shows the actual
+        default font name and size in force (never 「既定」).
+        The chosen colour is not shown as a code anywhere: the
+        family/size text itself is rendered in it (the avatar
+        name uses its gradient start colour).  No colour set =
+        the normal text colour."""
+        labels = getattr(self, "font_status", {}).get(key)
+        if labels is None:
             return
-        entry = self.appearance_fonts.get(key)
-        if not entry:
-            label.setTextFormat(Qt.PlainText)
-            label.setText(tr("既定"))
-            return
-
-        def coloured(code):
-            code = html.escape(str(code))
-            return f'<span style="color:{code}">{code}</span>'
-
-        bits = []
-        rich = False
-        if entry.get("family"):
-            bits.append(html.escape(str(entry["family"])))
-        if entry.get("size"):
-            bits.append(f"{entry['size']:g}pt")
-        if entry.get("bold"):
+        family_label, size_label = labels
+        eff = self._effective_font(key)
+        family_label.setText(eff["family"] or "—")
+        bits = [f"{eff['size']:g}pt"]
+        if eff["bold"]:
             bits.append(tr("太字"))
-        if entry.get("italic"):
+        if eff["italic"]:
             bits.append(tr("斜体"))
+        size_label.setText(" ".join(bits))
         if key == "logo":
-            if entry.get("gradient_start"):
-                bits.append(tr("開始色") + " "
-                            + coloured(entry["gradient_start"]))
-                rich = True
-            if entry.get("gradient_end"):
-                bits.append(tr("終了色") + " "
-                            + coloured(entry["gradient_end"]))
-                rich = True
-        elif entry.get("color"):
-            bits.append(coloured(entry["color"]))
-            rich = True
-        label.setTextFormat(Qt.RichText if rich else Qt.PlainText)
-        label.setText(" / ".join(bits) or tr("既定"))
+            colour = eff["gradient_start"] or eff["gradient_end"]
+        else:
+            colour = eff["color"]
+        for label in (family_label, size_label):
+            label.setStyleSheet(
+                f"color:{colour}" if colour else "")
 
     def _pick_font(self, key):
         # The app's own picker (FontPickerDialog): QFontDialog
         # lost confirmed picks on the target machine and its
-        # writing system could not be preselected.  A confirmed
-        # pick is merged over the stored entry (colour / gradient
-        # keys survive) and the row status updates immediately.
+        # writing system could not be preselected.  The picker
+        # opens SEEDED with the effective font (#27) — the stored
+        # override resolved over the built-in default — so the
+        # user adjusts from the current state instead of a blank
+        # slate.  A confirmed pick is merged over the stored entry
+        # (colour / gradient keys survive) and the row status
+        # updates immediately.
         entry = dict(self.appearance_fonts.get(key, {}))
-        dlg = FontPickerDialog(entry, self)
+        eff = self._effective_font(key)
+        seed = {"family": eff["family"], "size": eff["size"],
+                "bold": eff["bold"], "italic": eff["italic"]}
+        seed.update({k: entry[k] for k in
+                     ("color", "gradient_start", "gradient_end")
+                     if k in entry})
+        dlg = FontPickerDialog(seed, self)
         if dlg.exec() != QDialog.Accepted:
             return
         picked = dlg.picked_entry()
@@ -5134,18 +5184,23 @@ class AvatarWindow(QMainWindow):
                     self._speaking_last_path = self._face_path
                 else:
                     self._face_path = random.choice(existing)
+                slot_fade = False
                 if slot == "speaking":
-                    # Entering the speaking slot crossfades like a
-                    # face change when the switch plays under the
-                    # animation treatment; only the still treatment
-                    # (and the very first image) stays instant.
+                    # Entering the speaking slot fades when the
+                    # switch plays under the animation treatment —
+                    # the slot's dedicated 500 ms crossfade, not
+                    # the configured face-change transition (#22);
+                    # only the still treatment (and the very first
+                    # image) stays instant.
                     instant = first or core.state_slot_switch_instant(
                         self.face_canvas.form_mode, self._face_path)
+                    slot_fade = not instant
                 else:
                     instant = first or slot == "thinking" \
                         or self.state == "speaking"
                 self.face_canvas.set_image(self._face_path,
-                                           instant=instant)
+                                           instant=instant,
+                                           slot_fade=slot_fade)
             return
         icon = app_icon_path(self.cfg)
         if icon:
@@ -5175,13 +5230,17 @@ class AvatarWindow(QMainWindow):
         if nxt and nxt != self._face_path:
             self._face_path = nxt
             self._speaking_last_path = nxt
-            # Re-picks crossfade between the two animations under
-            # the animation treatment (the seam fade only covers
-            # same-image loop wraps); the still treatment keeps the
-            # historical instant swap.
+            # Re-picks fade between the two animations under the
+            # animation treatment — the same dedicated slot
+            # crossfade that covers same-image loop wraps (the
+            # seam), never the configured face-change transition
+            # (#22); the still treatment keeps the historical
+            # instant swap.
+            mode = core.state_slot_switch_mode(
+                self.face_canvas.form_mode, nxt)
             self.face_canvas.set_image(
-                nxt, instant=core.state_slot_switch_instant(
-                    self.face_canvas.form_mode, nxt))
+                nxt, instant=(mode == "instant"),
+                slot_fade=(mode == "fade"))
 
     def _animate(self):
         """Speaking bob / wave bars / frame hue; Ken Burns motion is
@@ -5733,8 +5792,16 @@ class AvatarWindow(QMainWindow):
             return
         before = _win32_window_handles() \
             if sys.platform == "win32" else set()
+        # The app's remembered rectangle (when one exists) goes to
+        # Chromium as launch arguments as well as to the app-side
+        # restore below (#23): a window opened at the remembered
+        # size/position from the start leaves Chromium's own --app
+        # placement nothing to fight over.
+        restore_rect = core.normalize_monitor_geometry(
+            self.cfg.get("lines_monitor_geometry"))
         try:
-            subprocess.Popen([browser, f"--app={url}"])
+            subprocess.Popen([browser, f"--app={url}"]
+                             + core.monitor_launch_args(restore_rect))
         except Exception as e:
             print(f"[yomuse-home] lines monitor launch failed: {e}")
             return
@@ -5756,8 +5823,7 @@ class AvatarWindow(QMainWindow):
                     "exclude": lambda: (
                         {self._chat_hwnd}
                         if getattr(self, "_chat_hwnd", None) else set()),
-                    "restore_rect": core.normalize_monitor_geometry(
-                        self.cfg.get("lines_monitor_geometry")),
+                    "restore_rect": restore_rect,
                 },
                 daemon=True).start()
 
@@ -6113,7 +6179,10 @@ def _minimize_new_window(before, title_hint="", on_found=None,
     its own saved placement right after launch, like with the chat
     window) BEFORE being minimized, so the size the user chose is
     what comes back on every launch. The restore happens only
-    here, at launch; the window is never moved again afterwards."""
+    here, at launch; the window is never moved again afterwards.
+    A post-settle re-check (settle(), below) guards the case the
+    retries cannot see: Chromium's own bounds landing after the
+    minimize, which is what round-3 #23 turned out to be."""
     import ctypes
     from ctypes import wintypes
     user32 = ctypes.windll.user32
@@ -6151,6 +6220,58 @@ def _minimize_new_window(before, title_hint="", on_found=None,
                 return
             time.sleep(0.2)
 
+    def settle(hwnd):
+        """Re-assert the remembered rectangle once Chromium has
+        settled (#23).  Chromium applies its own saved --app
+        bounds during page load — after place()'s verify loop has
+        finished and the window is already minimized — overwriting
+        the normal position place() set; when the user later
+        restores the window, it comes back at Chromium's size
+        instead of the remembered one.  A few seconds after the
+        minimize the placement is final: if rcNormalPosition has
+        drifted from the remembered rectangle, rewrite just that
+        field with SetWindowPlacement, the API that sets a
+        minimized window's restore bounds without un-minimizing
+        it.  The launch arguments (core.monitor_launch_args) make
+        the drift unlikely; this is the second line of defence."""
+        if not restore_rect:
+            return
+
+        def run():
+            time.sleep(4.0)
+            if not user32.IsWindow(hwnd):
+                return
+
+            class WINDOWPLACEMENT(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_uint),
+                            ("flags", ctypes.c_uint),
+                            ("showCmd", ctypes.c_uint),
+                            ("ptMinPosition", wintypes.POINT),
+                            ("ptMaxPosition", wintypes.POINT),
+                            ("rcNormalPosition", wintypes.RECT)]
+
+            placement = WINDOWPLACEMENT()
+            placement.length = ctypes.sizeof(WINDOWPLACEMENT)
+            if not user32.GetWindowPlacement(
+                    hwnd, ctypes.byref(placement)):
+                return
+            rc = placement.rcNormalPosition
+            current = {"x": rc.left, "y": rc.top,
+                       "w": rc.right - rc.left,
+                       "h": rc.bottom - rc.top}
+            if not core.monitor_geometry_changed(restore_rect,
+                                                 current):
+                return
+            placement.rcNormalPosition.left = restore_rect["x"]
+            placement.rcNormalPosition.top = restore_rect["y"]
+            placement.rcNormalPosition.right = \
+                restore_rect["x"] + restore_rect["w"]
+            placement.rcNormalPosition.bottom = \
+                restore_rect["y"] + restore_rect["h"]
+            user32.SetWindowPlacement(hwnd, ctypes.byref(placement))
+
+        threading.Thread(target=run, daemon=True).start()
+
     deadline = time.time() + 15
     fallback = None
     while time.time() < deadline:
@@ -6164,6 +6285,7 @@ def _minimize_new_window(before, title_hint="", on_found=None,
             if title_hint and title_hint in title:
                 place(cand)
                 user32.ShowWindow(cand, 7)  # SW_SHOWMINNOACTIVE
+                settle(cand)
                 if on_found:
                     on_found(cand)
                 return
@@ -6176,6 +6298,7 @@ def _minimize_new_window(before, title_hint="", on_found=None,
         if fallback is not None and time.time() > deadline - 9:
             place(fallback)
             user32.ShowWindow(fallback, 7)  # SW_SHOWMINNOACTIVE
+            settle(fallback)
             if on_found:
                 on_found(fallback)
             return

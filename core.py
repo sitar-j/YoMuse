@@ -80,6 +80,21 @@ SIZE_SCALES = {"xsmall": 0.65, "small": 0.8, "medium": 1.0,
 # Dark themes are tinted, never pure black: the base colours always
 # carry a hue (deep blue, plum, brown...), so switching themes is
 # perceptible even though every one of them is dark.
+#
+# Round-3 rebuild (#25/#26): the set is smaller (8 dark / 7 light)
+# and designed colour-first, not name-first — each theme's
+# background is anchored on a distinct position of the RGBCMY +
+# black/white hue wheel, the surface/accent colours are built from
+# that anchor, and only then is the theme named.  The first round's
+# name-first palettes collided (spring ≒ forest, summer ≒ aqua /
+# pastel, the dark set all navy/charcoal), so the seasons were
+# dismantled: autumn keeps its amber/rust story, winter became
+# snow (cool white-blue), spring/summer are gone, and the dark
+# backgrounds are spread boldly across the wheel (moss green and a
+# deep-wine sunset are new; moon/architecture/catppuccin folded
+# into dark/nord/plum).  A test asserts every pair of backgrounds
+# stays clearly apart in HSV space.  Removed/renamed ids resolve
+# through THEME_LEGACY_MAP below, so an old config never breaks.
 THEME_ROLES = ("bg", "surface", "surface2", "hover", "border", "text",
                "muted", "accent", "accent2", "card", "pill",
                "stage1", "stage2", "stage3", "face_bg")
@@ -99,44 +114,36 @@ THEMES = {
         "face_bg": "#05070f",
     }),
     "neon": _theme("dark", {
-        "bg": "#070912", "surface": "#0d1122", "surface2": "#141b38",
-        "hover": "#1f2b57", "border": "#2e4078", "text": "#eaf6ff",
-        "muted": "#8294ba", "accent": "#ff2ea6", "accent2": "#00e5ff",
-        "card": "rgba(7,12,28,215)", "pill": "rgba(6,10,24,215)",
-        "stage1": "#05081a", "stage2": "#070514", "stage3": "#10031d",
-        "face_bg": "#04060f",
+        "bg": "#0d0616", "surface": "#170b28", "surface2": "#221238",
+        "hover": "#33205a", "border": "#4a2f78", "text": "#f2eaff",
+        "muted": "#9a86bd", "accent": "#ff2ea6", "accent2": "#00e5ff",
+        "card": "rgba(13,6,24,215)", "pill": "rgba(10,4,20,215)",
+        "stage1": "#0a0414", "stage2": "#08030f", "stage3": "#120626",
+        "face_bg": "#05030a",
     }),
     "sunset": _theme("dark", {
-        "bg": "#1d1216", "surface": "#2a1a20", "surface2": "#38232b",
-        "hover": "#4a2e38", "border": "#5c3d47", "text": "#fdeede",
-        "muted": "#c49a8d", "accent": "#ff7e47", "accent2": "#ffb347",
-        "card": "rgba(30,16,20,215)", "pill": "rgba(26,13,17,215)",
-        "stage1": "#170b12", "stage2": "#120a10", "stage3": "#1f0d14",
-        "face_bg": "#0f0609",
+        "bg": "#260d12", "surface": "#38161d", "surface2": "#4a1f28",
+        "hover": "#63313c", "border": "#7d4653", "text": "#fdeede",
+        "muted": "#cf9d92", "accent": "#ff7e47", "accent2": "#ffb347",
+        "card": "rgba(34,13,17,215)", "pill": "rgba(28,10,14,215)",
+        "stage1": "#1c090d", "stage2": "#150710", "stage3": "#220b16",
+        "face_bg": "#0d0407",
     }),
-    "moon": _theme("dark", {
-        "bg": "#151823", "surface": "#1e2231", "surface2": "#272c40",
-        "hover": "#323852", "border": "#3d435f", "text": "#e9ecf5",
-        "muted": "#9aa3bd", "accent": "#a8b8e8", "accent2": "#e8d9a0",
-        "card": "rgba(18,22,38,215)", "pill": "rgba(14,17,30,215)",
-        "stage1": "#10131f", "stage2": "#0c0f18", "stage3": "#12101f",
-        "face_bg": "#080a12",
+    "moss": _theme("dark", {
+        "bg": "#0e1a0e", "surface": "#162416", "surface2": "#20331f",
+        "hover": "#2d4729", "border": "#3f6038", "text": "#eaf5e4",
+        "muted": "#97b28c", "accent": "#7ac74f", "accent2": "#d8c95a",
+        "card": "rgba(12,22,12,215)", "pill": "rgba(9,17,9,215)",
+        "stage1": "#0a1409", "stage2": "#070f07", "stage3": "#0c180c",
+        "face_bg": "#040805",
     }),
-    "architecture": _theme("dark", {
-        "bg": "#15171c", "surface": "#1f2229", "surface2": "#292d36",
-        "hover": "#353b47", "border": "#434a58", "text": "#eceef2",
-        "muted": "#9ba2ae", "accent": "#8fa6c9", "accent2": "#d8b36a",
-        "card": "rgba(18,20,26,215)", "pill": "rgba(14,16,21,215)",
-        "stage1": "#101216", "stage2": "#0c0e12", "stage3": "#12141a",
-        "face_bg": "#07080c",
-    }),
-    "catppuccin": _theme("dark", {
-        "bg": "#1e1e2e", "surface": "#313244", "surface2": "#45475a",
-        "hover": "#585b70", "border": "#6c7086", "text": "#cdd6f4",
-        "muted": "#a6adc8", "accent": "#cba6f7", "accent2": "#89dceb",
-        "card": "rgba(30,30,46,215)", "pill": "rgba(24,24,38,215)",
-        "stage1": "#181825", "stage2": "#11111b", "stage3": "#1e1e2e",
-        "face_bg": "#0d0d17",
+    "abyss": _theme("dark", {
+        "bg": "#0b1e24", "surface": "#122a33", "surface2": "#1a3745",
+        "hover": "#264a5c", "border": "#356176", "text": "#e6f4f5",
+        "muted": "#93b2bb", "accent": "#2fbfa8", "accent2": "#57c7e8",
+        "card": "rgba(9,22,28,215)", "pill": "rgba(7,17,22,215)",
+        "stage1": "#081419", "stage2": "#060f14", "stage3": "#081820",
+        "face_bg": "#03090c",
     }),
     "nord": _theme("dark", {
         "bg": "#2e3440", "surface": "#3b4252", "surface2": "#434c5e",
@@ -145,14 +152,6 @@ THEMES = {
         "card": "rgba(46,52,64,225)", "pill": "rgba(40,45,57,225)",
         "stage1": "#272c38", "stage2": "#232833", "stage3": "#2b303d",
         "face_bg": "#1d212b",
-    }),
-    "abyss": _theme("dark", {
-        "bg": "#0d1620", "surface": "#14222f", "surface2": "#1c2f42",
-        "hover": "#27435c", "border": "#35536e", "text": "#e6f2f5",
-        "muted": "#93adbb", "accent": "#38b6a5", "accent2": "#57c7e8",
-        "card": "rgba(10,20,30,215)", "pill": "rgba(8,16,25,215)",
-        "stage1": "#0a121c", "stage2": "#070d15", "stage3": "#0a1520",
-        "face_bg": "#04090f",
     }),
     "plum": _theme("dark", {
         "bg": "#1c1420", "surface": "#291d2e", "surface2": "#362639",
@@ -178,62 +177,6 @@ THEMES = {
         "stage1": "#eef3ff", "stage2": "#f7f9ff", "stage3": "#f3efff",
         "face_bg": "#eef1f8",
     }),
-    "pastel": _theme("light", {
-        "bg": "#fdf6f9", "surface": "#ffffff", "surface2": "#fdeef4",
-        "hover": "#fadcec", "border": "#eec9da", "text": "#43303e",
-        "muted": "#97798c", "accent": "#c2538f", "accent2": "#3f8ea6",
-        "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
-        "stage1": "#fdeef6", "stage2": "#fdfaff", "stage3": "#eef7fb",
-        "face_bg": "#fdf1f6",
-    }),
-    "spring": _theme("light", {
-        "bg": "#f6faf0", "surface": "#ffffff", "surface2": "#eaf3df",
-        "hover": "#ddefc9", "border": "#c6dcb0", "text": "#26331f",
-        "muted": "#64755a", "accent": "#4e8f3a", "accent2": "#d4699e",
-        "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
-        "stage1": "#eef7e2", "stage2": "#f9fdf4", "stage3": "#fdf0f5",
-        "face_bg": "#f2f7ea",
-    }),
-    "summer": _theme("light", {
-        "bg": "#fdf9ec", "surface": "#ffffff", "surface2": "#fdeecb",
-        "hover": "#fce3a1", "border": "#ecd28f", "text": "#38331a",
-        "muted": "#7d744e", "accent": "#c77400", "accent2": "#1a93c9",
-        "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
-        "stage1": "#fdf3d0", "stage2": "#fffaf0", "stage3": "#e8f6fd",
-        "face_bg": "#fdf6da",
-    }),
-    "autumn": _theme("light", {
-        "bg": "#faf3ea", "surface": "#fffdf8", "surface2": "#f3e3cf",
-        "hover": "#eccfa9", "border": "#dcbd93", "text": "#3a2718",
-        "muted": "#86644a", "accent": "#b95c1e", "accent2": "#7a7d2a",
-        "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
-        "stage1": "#f7e8d2", "stage2": "#fdf8ef", "stage3": "#f3e9d2",
-        "face_bg": "#f7ecdc",
-    }),
-    "winter": _theme("light", {
-        "bg": "#f2f5f9", "surface": "#ffffff", "surface2": "#e2eaf3",
-        "hover": "#cfdeee", "border": "#b3c6da", "text": "#1f2c3d",
-        "muted": "#5f7288", "accent": "#3a6ea8", "accent2": "#2a9db8",
-        "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
-        "stage1": "#e6eef7", "stage2": "#f8fafc", "stage3": "#eceff7",
-        "face_bg": "#e9eff6",
-    }),
-    "aqua": _theme("light", {
-        "bg": "#effafa", "surface": "#ffffff", "surface2": "#d9f2f0",
-        "hover": "#bdeae4", "border": "#97d5cc", "text": "#14332f",
-        "muted": "#4f7a74", "accent": "#0e8577", "accent2": "#1a6fd4",
-        "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
-        "stage1": "#ddf5f2", "stage2": "#f6fdfc", "stage3": "#e2f0fb",
-        "face_bg": "#e4f6f3",
-    }),
-    "forest": _theme("light", {
-        "bg": "#f0f5ec", "surface": "#fcfef9", "surface2": "#e0ecd6",
-        "hover": "#cde3ba", "border": "#aec79b", "text": "#1e3016",
-        "muted": "#5c7350", "accent": "#3e7a26", "accent2": "#a86a12",
-        "card": "rgba(255,255,255,225)", "pill": "rgba(252,254,249,225)",
-        "stage1": "#e6f0da", "stage2": "#f8fbf2", "stage3": "#eef0da",
-        "face_bg": "#e9f2df",
-    }),
     "sakura": _theme("light", {
         "bg": "#fdf3f5", "surface": "#ffffff", "surface2": "#fbe4ea",
         "hover": "#f7cfdb", "border": "#edaec2", "text": "#3d2230",
@@ -250,9 +193,54 @@ THEMES = {
         "stage1": "#f5edd9", "stage2": "#fdfaf2", "stage3": "#f0ead9",
         "face_bg": "#f6efe0",
     }),
+    "autumn": _theme("light", {
+        "bg": "#f3ddba", "surface": "#fffaf0", "surface2": "#eed3a0",
+        "hover": "#e5c07e", "border": "#cfa75f", "text": "#38220f",
+        "muted": "#7d5f36", "accent": "#b95c1e", "accent2": "#6d7a1f",
+        "card": "rgba(255,250,240,225)", "pill": "rgba(255,250,240,225)",
+        "stage1": "#f0d7ab", "stage2": "#faf0da", "stage3": "#f3e3c2",
+        "face_bg": "#efdbb4",
+    }),
+    "aqua": _theme("light", {
+        "bg": "#e6f7f4", "surface": "#ffffff", "surface2": "#d0eee8",
+        "hover": "#b2e3d8", "border": "#8acabd", "text": "#123330",
+        "muted": "#4c7670", "accent": "#0e8577", "accent2": "#1a6fd4",
+        "card": "rgba(255,255,255,225)", "pill": "rgba(255,255,255,225)",
+        "stage1": "#d8f2ec", "stage2": "#f4fcfa", "stage3": "#e0eefb",
+        "face_bg": "#dcf2ec",
+    }),
+    "forest": _theme("light", {
+        "bg": "#f0f5ec", "surface": "#fcfef9", "surface2": "#e0ecd6",
+        "hover": "#cde3ba", "border": "#aec79b", "text": "#1e3016",
+        "muted": "#5c7350", "accent": "#3e7a26", "accent2": "#a86a12",
+        "card": "rgba(255,255,255,225)", "pill": "rgba(252,254,249,225)",
+        "stage1": "#e6f0da", "stage2": "#f8fbf2", "stage3": "#eef0da",
+        "face_bg": "#e9f2df",
+    }),
+    "snow": _theme("light", {
+        "bg": "#c9dcf7", "surface": "#f4f9ff", "surface2": "#b7d0f4",
+        "hover": "#9dbdf0", "border": "#84a9e0", "text": "#16283f",
+        "muted": "#546d8c", "accent": "#2f6fd0", "accent2": "#2a9db8",
+        "card": "rgba(244,249,255,225)", "pill": "rgba(244,249,255,225)",
+        "stage1": "#c2d9f7", "stage2": "#e8f1fc", "stage3": "#d3e4fa",
+        "face_bg": "#c0d6f6",
+    }),
 }
 THEME_NAMES = tuple(THEMES)
 THEME_FAMILIES = ("dark", "light")
+# Theme ids removed or renamed in the round-3 rebuild, mapped to
+# their nearest surviving theme.  A config (or profile) storing one
+# of these still resolves — load_config rewrites it to the mapped
+# id, and resolve_theme_name maps it on the fly as well.
+THEME_LEGACY_MAP = {
+    "winter": "snow",        # renamed: the cool white-blue story
+    "spring": "forest",      # spring's fresh green collided with it
+    "summer": "aqua",        # summer's bright cyan collided with it
+    "pastel": "sakura",      # pastel's soft pink collided with it
+    "moon": "dark",          # pale blue-grey, folded into the base
+    "architecture": "nord",  # neutral blue-grey
+    "catppuccin": "plum",    # the mauve/purple family
+}
 # Stored selections that are not concrete themes: "system" follows
 # the OS, the random ones re-pick at every launch.
 THEME_RANDOM_SELECTIONS = ("random", "random_light", "random_dark")
@@ -279,7 +267,9 @@ def resolve_theme_name(selection, system_scheme="dark", rng=None):
     "random_light" / "random_dark" pick within that family (the app
     resolves once per launch, so a random selection changes theme
     every start).  "system" \u2014 and anything unknown \u2014 resolves
-    by the OS scheme ("dark"/"light")."""
+    by the OS scheme ("dark"/"light").  A removed/renamed id
+    (THEME_LEGACY_MAP) resolves to its surviving theme."""
+    selection = THEME_LEGACY_MAP.get(selection, selection)
     if selection in THEMES:
         return selection
     pick = (rng or random).choice
@@ -372,6 +362,56 @@ def font_text_color(entry, fallback):
     if entry and entry.get("color"):
         return entry["color"]
     return fallback
+
+
+# Built-in rendering defaults per font target: the base pixel size
+# the main window lays the target out at (before the appearance
+# size scale), and whether the stock look renders it bold.  These
+# mirror the _font_css call sites in app.py; they are what an
+# untouched target is actually displayed with, so the settings UI
+# can show (and the font picker can start from) the real values
+# instead of a bare 「既定」 (round-3 #27).
+FONT_TARGET_BASE_PX = {"logo": 72, "clock": 64, "weather": 16,
+                       "message": 21, "emotion_buttons": 13}
+FONT_TARGET_DEFAULT_BOLD = {"logo": True}
+
+
+def effective_font(cfg, target, default_family=""):
+    """The font actually in force for a target, fully resolved.
+
+    The stored override (custom_font) laid over the built-in
+    default: family falls back to ``default_family`` (the app's
+    runtime default font family — only Qt knows it, so the caller
+    passes it in), size to the target's base size at the current
+    appearance size scale (converted px -> pt at the same 96 dpi
+    convention font_size_px uses), bold/italic to the stock look.
+    Colour keys pass through from the override only (unset colour
+    = the theme's text colour, reported as None).  ``custom`` says
+    whether any override is stored at all."""
+    entry = custom_font(cfg, target) or {}
+    appearance = (cfg or {}).get("appearance", {})
+    if not isinstance(appearance, dict):
+        appearance = {}
+    sizes = appearance.get("sizes", {})
+    if not isinstance(sizes, dict):
+        sizes = {}
+    scale = SIZE_SCALES.get(sizes.get(target, "medium"), 1.0)
+    base_px = FONT_TARGET_BASE_PX.get(target, 16)
+    if entry.get("size"):
+        size_pt = float(entry["size"])
+    else:
+        size_pt = font_size_px(entry, base_px, scale) * 72.0 / 96.0
+    return {
+        "family": entry.get("family") or default_family,
+        "size": size_pt,
+        "bold": bool(entry.get(
+            "bold", FONT_TARGET_DEFAULT_BOLD.get(target, False))),
+        "italic": bool(entry.get("italic", False)),
+        "color": entry.get("color"),
+        "gradient_start": entry.get("gradient_start"),
+        "gradient_end": entry.get("gradient_end"),
+        "custom": bool(entry),
+    }
 
 
 # ------------------------------------------------- custom font picker
@@ -811,6 +851,10 @@ def load_config(path=None):
     # Theme (1.10): named presets plus the "system" / random
     # selections.  The old dark/light values are preset names now,
     # so existing settings carry over with no appearance change.
+    # Ids removed/renamed in the round-3 rebuild are rewritten to
+    # their surviving theme (THEME_LEGACY_MAP) before validation.
+    if appearance.get("theme") in THEME_LEGACY_MAP:
+        appearance["theme"] = THEME_LEGACY_MAP[appearance["theme"]]
     if appearance.get("theme") not in THEME_SELECTIONS:
         appearance["theme"] = "system"
     show = appearance.setdefault("show", {})
@@ -1323,6 +1367,28 @@ def monitor_geometry_changed(saved, current, tolerance=2):
         return True
     return any(abs(current[key] - saved[key]) > tolerance
                for key in ("x", "y", "w", "h"))
+
+
+def monitor_launch_args(geometry):
+    """Chromium command-line arguments that open an --app window
+    at the remembered monitor rectangle, or [] when there is no
+    usable rectangle.
+
+    Round-3 #23: the saved rectangle WAS being captured (the real
+    config held it), but the launch-time MoveWindow restore lost
+    the race — Chromium applies its own saved --app bounds during
+    page load, after the restore's verify loop had finished and
+    the window had already been minimized, overwriting the normal
+    position the restore had set.  Opening the window at the
+    remembered size/position from the start makes Chromium's own
+    placement agree with ours; the app-side restore (plus a
+    post-settle re-check of rcNormalPosition) stays as the second
+    line of defence."""
+    geometry = normalize_monitor_geometry(geometry)
+    if geometry is None:
+        return []
+    return ["--window-position=%d,%d" % (geometry["x"], geometry["y"]),
+            "--window-size=%d,%d" % (geometry["w"], geometry["h"])]
 
 
 # One-liner library/posting settings shared by every settings
@@ -2520,16 +2586,33 @@ def state_slot_switch_instant(form, next_path):
 
     A switch that will play under the animation treatment — the
     form forces it (「アニメーション用効果」), or 「自動」 meets
-    an animated image — crossfades between the outgoing and
-    incoming animations through the canvas's normal transition
-    machinery.  Under the still treatment (「静止画用効果」, or
-    「自動」 meeting a still) the switch degrades to instant, as
-    state-slot switches always were before the crossfade fix."""
+    an animated image — fades (see state_slot_switch_mode).  Under
+    the still treatment (「静止画用効果」, or 「自動」 meeting a
+    still) the switch degrades to instant, as state-slot switches
+    always were before the crossfade fix."""
     if form == "animation":
         return False
     if form == "still":
         return True
     return not image_path_is_animated(next_path)
+
+
+def state_slot_switch_mode(form, next_path):
+    """How a state slot's image switch plays: "fade" or "instant".
+
+    "fade" is the slot's DEDICATED crossfade (round-3 #22): a
+    plain 500 ms alpha blend between the outgoing and incoming
+    animations, run by the canvas's fade overlay — never the
+    configured general transition effect (切替エフェクト) or its
+    duration, which belong to face/emotion changes.  Routing the
+    round-2 fix through the general transition machinery made the
+    speaking slot wipe/zoom/grid whenever the user had those
+    effects enabled, which is exactly what J reported.  At a loop
+    wrap the same fade carries the slot to its next pick — the
+    same image (the fade then hides the loop seam) or a different
+    one (a switch) — one mechanism for both cases."""
+    return "instant" if state_slot_switch_instant(form, next_path) \
+        else "fade"
 
 
 def emotion_image_paths(cfg, emotion):

@@ -276,6 +276,9 @@ TRANSLATIONS['de']['思考中画像は任意です。登録すると、思考中
 TRANSLATIONS['pt']['思考中画像は任意です。登録すると、思考中だけその画像を表示します。'] = 'A imagem de pensamento é opcional. Se registrada, é mostrada apenas enquanto pensa.'
 TRANSLATIONS['it']['思考中画像は任意です。登録すると、思考中だけその画像を表示します。'] = "L'immagine di pensiero è facoltativa. Se registrata, viene mostrata solo mentre pensa."
 TRANSLATIONS['en']['未登録（現在の顔で代用）'] = 'Not registered (current face is used)'
+# Round-3 #27: the show/hide checkbox label states the state in
+# words （表示 / 非表示）.
+TRANSLATIONS['en']['非表示'] = 'Hidden'
 TRANSLATIONS['ko']['未登録（現在の顔で代用）'] = '미등록 (현재 얼굴 사용)'
 TRANSLATIONS['zh-CN']['未登録（現在の顔で代用）'] = '未注册（使用当前面孔）'
 TRANSLATIONS['zh-TW']['未登録（現在の顔で代用）'] = '未註冊（使用目前面孔）'

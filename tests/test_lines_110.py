@@ -626,6 +626,27 @@ class StateSlotSwitchTests(unittest.TestCase):
         self.assertTrue(core.state_slot_switch_instant(
             "auto", "face.png"))
 
+    def test_switch_mode_names_the_dedicated_fade(self):
+        # Round-3 #22: "fade" is the slot's own 500 ms crossfade,
+        # not the configured general transition effect; the mode
+        # is the exact complement of the instant decision.
+        self.assertEqual(
+            core.state_slot_switch_mode("animation", "talk.webp"),
+            "fade")
+        self.assertEqual(
+            core.state_slot_switch_mode("auto", "talk.gif"), "fade")
+        self.assertEqual(
+            core.state_slot_switch_mode("still", "talk.webp"),
+            "instant")
+        self.assertEqual(
+            core.state_slot_switch_mode("auto", "face.png"),
+            "instant")
+        for form in ("animation", "still", "auto"):
+            for path in ("a.webp", "a.png"):
+                self.assertEqual(
+                    core.state_slot_switch_mode(form, path) == "instant",
+                    core.state_slot_switch_instant(form, path))
+
 
 if __name__ == "__main__":
     unittest.main()

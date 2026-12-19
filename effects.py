@@ -19,11 +19,18 @@ KEN_BURNS_PATTERNS = ["linear", "arc", "wave", "spiral_in", "zigzag",
 TRANSITION_EFFECTS = ["crossfade", "zoom", "wipe", "grid", "shutter",
                       "slide", "fade_black"]
 
-# Animation treatment only: how long the last frame of a finished
-# animation loop stays on screen, fading out over the restarted
-# loop, so the loop seam does not jump even for assets whose
-# first/last frames differ.
-SEAM_FADE_MS = 600
+# Animation treatment only: the slot crossfade duration.  One
+# mechanism, one length (500 ms — round-3 #28: 600 felt neither
+# here nor there to J): at a loop wrap the outgoing frame stays on
+# screen fading out over whatever comes next — the restarted loop
+# (the seam case: the fade hides the jump even for assets whose
+# first/last frames differ) or a different image the slot picked
+# (the switch case).  This fade is the state slot's DEDICATED
+# crossfade (#22): it never borrows the configured general
+# transition effect or its duration, which belong to face/emotion
+# changes.
+SEAM_FADE_MS = 500
+SLOT_FADE_MS = SEAM_FADE_MS
 
 
 def _ease(t):
@@ -165,19 +172,21 @@ class FaceCanvas(QWidget):
             # treatment: fade its last frame out over the restarted
             # loop so the seam does not jump. When the cycle
             # callback swapped the image on this wrap instead, the
-            # switch is covered by set_image itself — a real
-            # crossfade under the animation treatment, an instant
-            # swap under the still treatment — so no seam fade is
-            # started here either way.
+            # switch is covered by set_image's slot fade — the same
+            # overlay, started by the switch itself — so no seam
+            # fade is started here either way.
             self._begin_seam_fade(last_pix)
         pix = QPixmap.fromImage(self._movie.currentImage())
         if not pix.isNull():
             self._current = pix
             self.update()
 
-    def set_image(self, path, instant=False):
+    def set_image(self, path, instant=False, slot_fade=False):
         if path and path == self._movie_path and self._movie is not None:
             return
+        # The outgoing frame, kept for the slot crossfade before
+        # _stop_movie clears the fade state.
+        outgoing = self._current
         self._stop_movie()
         pix = QPixmap(path) if path else QPixmap()
         if pix.isNull():
@@ -186,6 +195,12 @@ class FaceCanvas(QWidget):
             self._current = QPixmap()
             self.update()
             return
+        if slot_fade:
+            # State-slot switch under the animation treatment: no
+            # general transition (whatever effect/duration the user
+            # configured for face changes) — the dedicated slot
+            # crossfade below carries the switch instead.
+            instant = True
         if not instant and not self._current.isNull() and self.transition_effects:
             candidates = [e for e in self.transition_effects
                           if e != self._active_transition] \
@@ -230,6 +245,13 @@ class FaceCanvas(QWidget):
             self._direction = (random.uniform(-1, 1),
                                random.uniform(-1, 1))
             self._motion_started = True
+        if slot_fade and not outgoing.isNull():
+            # The dedicated slot crossfade: the outgoing image
+            # fades out over the incoming one (a still frame or
+            # the new animation's frames) through the same overlay
+            # the loop-seam fade uses — one mechanism for seam and
+            # switch alike, SLOT_FADE_MS long.
+            self._begin_seam_fade(outgoing)
         self.update()
 
     def configure(self, cfg):
@@ -390,11 +412,12 @@ class FaceCanvas(QWidget):
 
         if self._previous.isNull() or progress >= 1.0:
             self._draw_pixmap(painter, self._current, rect)
-            # Animation-treatment loop seam: the previous loop's
-            # last frame fades out over the restarted animation.
-            # _draw_pixmap uses the identity transform under the
-            # animation treatment, so the fade adds no Ken Burns /
-            # bob / scale of its own.
+            # Animation-treatment slot fade overlay: the outgoing
+            # frame fades out over what replaced it — the restarted
+            # loop (seam) or the next image (switch).  _draw_pixmap
+            # uses the identity transform under the animation
+            # treatment, so the fade adds no Ken Burns / bob /
+            # scale of its own.
             seam_opacity = self._seam_fade_opacity()
             if seam_opacity > 0.0:
                 self._draw_pixmap(painter, self._seam_pixmap, rect,

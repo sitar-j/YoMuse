@@ -5,6 +5,8 @@ boot auto-start helpers.
 The registry tests use a fake registry object and a patched
 sys.platform — the real registry is never touched.
 """
+import colorsys
+import itertools
 import random
 import sys
 import unittest
@@ -37,14 +39,22 @@ class ThemeTests(unittest.TestCase):
             self.assertIn(theme["scheme"], ("dark", "light"), name)
 
     def test_preset_count_and_names(self):
-        # Roughly ten presets per family (1.10 expansion).
-        self.assertEqual(len(core.themes_in_family("dark")), 10)
-        self.assertEqual(len(core.themes_in_family("light")), 10)
-        for name in ("dark", "light", "neon", "pastel", "sunset",
-                     "moon", "architecture", "catppuccin", "nord",
-                     "spring", "summer", "autumn", "winter",
-                     "aqua", "forest"):
+        # Round-3 rebuild (#25/#26): 8 dark / 7 light, every one
+        # with a clearly different colour story (see the pairwise
+        # distinctness test below).  Fewer, unmistakable themes
+        # beat ten near-duplicates.
+        self.assertEqual(len(core.themes_in_family("dark")), 8)
+        self.assertEqual(len(core.themes_in_family("light")), 7)
+        for name in ("dark", "neon", "sunset", "moss", "abyss",
+                     "nord", "plum", "espresso",
+                     "light", "sakura", "sand", "autumn", "aqua",
+                     "forest", "snow"):
             self.assertIn(name, core.THEMES)
+        # Removed in the rebuild (they resolve via THEME_LEGACY_MAP
+        # instead of existing as themes).
+        for name in ("moon", "architecture", "catppuccin", "pastel",
+                     "spring", "summer", "winter"):
+            self.assertNotIn(name, core.THEMES)
 
     def test_every_theme_has_a_family_matching_its_scheme(self):
         for name, theme in core.THEMES.items():
@@ -86,7 +96,7 @@ class ThemeTests(unittest.TestCase):
 
     def test_load_config_accepts_random_selections(self):
         for selection in ("random", "random_light", "random_dark",
-                          "catppuccin"):
+                          "nord"):
             with mock.patch.object(
                     core, "load_json",
                     return_value={"appearance": {"theme": selection}}):
@@ -120,7 +130,7 @@ class ThemeTests(unittest.TestCase):
         palette["bg"] = "#000000"
         self.assertNotEqual(core.THEMES["dark"]["colors"]["bg"], "#000000")
         self.assertIsNone(core.theme_definition("nope"))
-        self.assertEqual(core.theme_scheme("pastel"), "light")
+        self.assertEqual(core.theme_scheme("sakura"), "light")
         self.assertEqual(core.theme_scheme("neon"), "dark")
 
     def test_load_config_theme_validation(self):
@@ -139,6 +149,115 @@ class ThemeTests(unittest.TestCase):
                                              {"theme": "bogus"}}):
             self.assertEqual(core.load_config()["appearance"]["theme"],
                              "system")
+
+
+def _hsv(hex_color):
+    rgb = [int(hex_color[i:i + 2], 16) / 255.0 for i in (1, 3, 5)]
+    return colorsys.rgb_to_hsv(*rgb)
+
+
+def _hsv_distance(a, b):
+    h1, s1, v1 = _hsv(a)
+    h2, s2, v2 = _hsv(b)
+    dh = min(abs(h1 - h2), 1.0 - abs(h1 - h2))
+    return (dh * dh + (s1 - s2) ** 2 + (v1 - v2) ** 2) ** 0.5
+
+
+class ThemeRebuildTests(unittest.TestCase):
+    """Round-3 #25/#26: colour-first theme set, legacy id mapping,
+    English-unified names (the labels live in app.py; the id side
+    is covered here)."""
+
+    def test_backgrounds_are_pairwise_distinct(self):
+        # Threshold justification: the distance is Euclidean in
+        # HSV space with hue measured in turns (0..1).  0.14 is
+        # roughly a 50-degree hue step on its own, a 0.14 step in
+        # saturation or value on its own, or an equivalent mix —
+        # for a full-window background, any of those is unmissable
+        # at a glance.  The round-1 set failed this badly (spring
+        # vs forest sat at ~0.05), which is exactly what J saw.
+        for a, b in itertools.combinations(core.THEMES, 2):
+            d = _hsv_distance(core.THEMES[a]["colors"]["bg"],
+                              core.THEMES[b]["colors"]["bg"])
+            self.assertGreaterEqual(d, 0.14, (a, b, round(d, 3)))
+
+    def test_legacy_ids_resolve_to_surviving_themes(self):
+        for old, new in core.THEME_LEGACY_MAP.items():
+            self.assertIn(new, core.THEMES, old)
+            self.assertEqual(core.resolve_theme_name(old), new, old)
+
+    def test_load_config_rewrites_legacy_ids(self):
+        for old, new in core.THEME_LEGACY_MAP.items():
+            with mock.patch.object(
+                    core, "load_json",
+                    return_value={"appearance": {"theme": old}}):
+                self.assertEqual(
+                    core.load_config()["appearance"]["theme"], new, old)
+
+    def test_random_picks_only_surviving_themes(self):
+        rng = random.Random(7)
+        for _ in range(60):
+            self.assertIn(core.resolve_theme_name("random", rng=rng),
+                          core.THEMES)
+
+
+class EffectiveFontTests(unittest.TestCase):
+    """Round-3 #27: the settings rows show (and the picker starts
+    from) the EFFECTIVE font — the stored override resolved over
+    the built-in default — never a bare 「既定」."""
+
+    def test_untouched_target_resolves_to_the_builtin_default(self):
+        cfg = {"appearance": {"sizes": {}, "fonts": {}}}
+        eff = core.effective_font(cfg, "clock", "Default Sans")
+        self.assertEqual(eff["family"], "Default Sans")
+        # clock: 64 px base at medium scale -> 48 pt.
+        self.assertEqual(eff["size"], 48.0)
+        self.assertFalse(eff["bold"])
+        self.assertFalse(eff["custom"])
+
+    def test_logo_default_is_bold_and_54pt(self):
+        eff = core.effective_font({"appearance": {}}, "logo", "Fam")
+        self.assertEqual(eff["size"], 54.0)  # 72 px -> 54 pt
+        self.assertTrue(eff["bold"])         # stock look is weight 700
+
+    def test_size_scale_flows_into_the_default(self):
+        cfg = {"appearance": {"sizes": {"weather": "large"}}}
+        eff = core.effective_font(cfg, "weather", "Fam")
+        self.assertEqual(eff["size"], 15.0)  # 16 px * 1.25 -> 20 px -> 15 pt
+
+    def test_override_wins_field_by_field(self):
+        cfg = {"appearance": {"fonts": {"message": {
+            "family": "Picked", "size": 18, "color": "#00ff00"}}}}
+        eff = core.effective_font(cfg, "message", "Default Sans")
+        self.assertEqual(eff["family"], "Picked")
+        self.assertEqual(eff["size"], 18.0)
+        self.assertEqual(eff["color"], "#00ff00")
+        self.assertTrue(eff["custom"])
+
+    def test_partial_override_keeps_default_size(self):
+        cfg = {"appearance": {"fonts": {"clock": {"family": "Picked"}}}}
+        eff = core.effective_font(cfg, "clock", "Default Sans")
+        self.assertEqual(eff["family"], "Picked")
+        self.assertEqual(eff["size"], 48.0)
+
+
+class MonitorLaunchArgsTests(unittest.TestCase):
+    """Round-3 #23: the remembered monitor rectangle also goes to
+    Chromium as launch arguments."""
+
+    def test_args_shape(self):
+        self.assertEqual(
+            core.monitor_launch_args(
+                {"x": -1200, "y": 240, "w": 1200, "h": 900}),
+            ["--window-position=-1200,240", "--window-size=1200,900"])
+
+    def test_no_geometry_no_args(self):
+        self.assertEqual(core.monitor_launch_args(None), [])
+        self.assertEqual(core.monitor_launch_args({"x": 0}), [])
+        # The minimized poison position stays rejected.
+        self.assertEqual(
+            core.monitor_launch_args(
+                {"x": -32000, "y": -32000, "w": 800, "h": 600}), [])
 
 
 class FontTests(unittest.TestCase):
