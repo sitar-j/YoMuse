@@ -43,7 +43,7 @@ YoMuse は2つの部品で動きます。
 - バージョン情報は設定画面下部の「このソフトウェアについて」から確認できます。
 
 
-対応ブラウザは Chromium 系（Brave / Chrome / Edge）です。Firefoxは現在未対応です。近いうちに開発・実装する予定です！ブラウザ欄が空欄の場合は Brave／Chrome／Edge を自動検出します。
+対応ブラウザは Chromium 系（Brave / Chrome / Edge）です。Firefoxには対応していません。ブラウザ欄が空欄の場合は Brave／Chrome／Edge を自動検出します。
 
 ---
 
@@ -93,5 +93,5 @@ are fallbacks.
 - Version info is under "About this software" in Settings.
 
 Supported browsers: Chromium-based (Brave / Chrome / Edge).
-Firefox is not supported yet; it is planned soon!
+Firefox is not supported.
 A blank browser field auto-detects Brave, Chrome, or Edge.

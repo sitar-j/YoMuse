@@ -22,7 +22,7 @@
 ### Supported Browsers（対応ブラウザ）
 - Brave — verified by the author（作者の環境で動作確認済み）
 - Google Chrome / Microsoft Edge — the same package works as-is (Chromium / Manifest V3); other Chromium-based browsers may also work but are unverified（同じパッケージがそのまま動作します。その他の Chromium 系ブラウザは動作する可能性がありますが未検証です）
-- Firefox — not supported yet（現在未対応です。近いうちに開発・実装する予定です！）
+- Firefox — not supported（対応していません）
 - Safari — not supported（対応していません）
 
 ### Installation（インストール）
