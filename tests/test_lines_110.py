@@ -358,5 +358,77 @@ class LinesMonitorAnchorTests(unittest.TestCase):
                       core._PROFILE_VOLATILE_KEYS)
 
 
+class ExitWindowCloseSetTests(unittest.TestCase):
+    """core.exit_window_close_set: at app exit the main chat window
+    and the one-liner monitor window are closed from their separate
+    tracked handles, never confused with each other."""
+
+    CHAT = 101
+    MONITOR = 202
+
+    def test_chat_only_by_default(self):
+        self.assertEqual(
+            core.exit_window_close_set(chat_hwnd=self.CHAT),
+            [("chat", self.CHAT)])
+
+    def test_chat_and_monitor_when_monitor_active(self):
+        self.assertEqual(
+            core.exit_window_close_set(
+                chat_hwnd=self.CHAT, monitor_hwnd=self.MONITOR,
+                monitor_enabled=True, monitor_launched=True),
+            [("chat", self.CHAT), ("monitor", self.MONITOR)])
+
+    def test_monitor_needs_enabled_and_launched(self):
+        for kwargs in ({"monitor_enabled": False, "monitor_launched": True},
+                       {"monitor_enabled": True, "monitor_launched": False},
+                       {"monitor_enabled": False, "monitor_launched": False}):
+            self.assertEqual(
+                core.exit_window_close_set(
+                    chat_hwnd=self.CHAT, monitor_hwnd=self.MONITOR,
+                    **kwargs),
+                [("chat", self.CHAT)])
+
+    def test_monitor_closed_even_when_chat_close_off(self):
+        self.assertEqual(
+            core.exit_window_close_set(
+                chat_hwnd=self.CHAT, monitor_hwnd=self.MONITOR,
+                chat_close_enabled=False,
+                monitor_enabled=True, monitor_launched=True),
+            [("monitor", self.MONITOR)])
+
+    def test_chat_close_off_and_no_monitor_closes_nothing(self):
+        self.assertEqual(
+            core.exit_window_close_set(
+                chat_hwnd=self.CHAT, chat_close_enabled=False), [])
+
+    def test_missing_handles_are_dropped(self):
+        self.assertEqual(core.exit_window_close_set(), [])
+        self.assertEqual(
+            core.exit_window_close_set(
+                chat_hwnd=None, monitor_hwnd=None,
+                monitor_enabled=True, monitor_launched=True), [])
+        # Monitor window already closed by the user: only chat goes.
+        self.assertEqual(
+            core.exit_window_close_set(
+                chat_hwnd=self.CHAT, monitor_hwnd=None,
+                monitor_enabled=True, monitor_launched=True),
+            [("chat", self.CHAT)])
+
+    def test_colliding_handles_close_once(self):
+        # The launch-time capture mistook the monitor window for the
+        # chat window: the shared handle is closed exactly once.
+        self.assertEqual(
+            core.exit_window_close_set(
+                chat_hwnd=self.MONITOR, monitor_hwnd=self.MONITOR,
+                monitor_enabled=True, monitor_launched=True),
+            [("chat", self.MONITOR)])
+        self.assertEqual(
+            core.exit_window_close_set(
+                chat_hwnd=self.MONITOR, monitor_hwnd=self.MONITOR,
+                chat_close_enabled=False,
+                monitor_enabled=True, monitor_launched=True),
+            [("monitor", self.MONITOR)])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -606,6 +606,30 @@ def lines_monitor_should_reopen(cfg, last_heartbeat_at=0.0,
     return True
 
 
+def exit_window_close_set(chat_hwnd=None, monitor_hwnd=None,
+                          chat_close_enabled=True,
+                          monitor_enabled=False, monitor_launched=False):
+    """Which app-opened browser windows to close when the app exits.
+
+    Returns an ordered list of (role, hwnd): the main chat window
+    first — only when 「終了時にチャット窓も閉じる」 is on — then
+    the one-liner monitor window, only while the monitor is enabled
+    and its window was launched by this app session. The two handles
+    are tracked separately; a handle is closed at most once, so if
+    the two ever collide the window is closed under the first role
+    that claims it. Falsy handles are dropped: a window the user
+    already closed simply is not there to close."""
+    targets = []
+    seen = set()
+    if chat_close_enabled and chat_hwnd:
+        targets.append(("chat", chat_hwnd))
+        seen.add(chat_hwnd)
+    if monitor_enabled and monitor_launched and monitor_hwnd \
+            and monitor_hwnd not in seen:
+        targets.append(("monitor", monitor_hwnd))
+    return targets
+
+
 # One-liner library/posting settings shared by every settings
 # profile.  Profiles capture the remaining settings, including the
 # one-liner mode and display interval (line_interval_sec).

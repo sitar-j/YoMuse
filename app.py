@@ -298,6 +298,7 @@ class HubBridge(QObject):
     weather = Signal(object)
     chat_geometry = Signal(dict)
     chat_hwnd = Signal(object)
+    lines_monitor_hwnd = Signal(object)
     update_available = Signal(dict)
 
 
@@ -3749,6 +3750,7 @@ class AvatarWindow(QMainWindow):
         self._line_emotion = None    # current one-liner emotion (None=base)
         self.launched = []  # (app_cfg, Popen) we started ourselves
         self._lines_monitor_url = None  # monitor URL launched this session
+        self._lines_monitor_hwnd = None  # its window handle, once found
         self._lines_monitor_last_launch_at = 0.0
         self._session_started_at = time.time()
         self.monitor_timer = QTimer(self)
@@ -3763,6 +3765,8 @@ class AvatarWindow(QMainWindow):
         bridge.chat_geometry.connect(self._on_chat_geometry)
         bridge.chat_hwnd.connect(
             lambda hwnd: setattr(self, "_chat_hwnd", hwnd))
+        bridge.lines_monitor_hwnd.connect(
+            lambda hwnd: setattr(self, "_lines_monitor_hwnd", hwnd))
         self.weather_data = None
         self._line_count = 0
         self.weather_timer = QTimer(self)
@@ -4725,7 +4729,7 @@ class AvatarWindow(QMainWindow):
         """Close the chat window this app opened and open a fresh one
         at the remembered geometry."""
         last_url = self.cfg.get("chat", {}).get("last_url") or None
-        hwnd = getattr(self, "_chat_hwnd", None) or self._find_chat_hwnd()
+        hwnd = self._resolve_chat_hwnd()
         if hwnd and sys.platform == "win32":
             import ctypes
             ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)
@@ -4763,9 +4767,23 @@ class AvatarWindow(QMainWindow):
                 if sys.platform == "win32":
                     # Place at the remembered geometry, then keep
                     # watching so manual moves are remembered too.
+                    # The one-liner monitor window is another Muse
+                    # app window launched right after this one; keep
+                    # the watcher from mistaking it for the chat
+                    # window (by handle once known, by its title
+                    # until then).
                     threading.Thread(
                         target=_watch_chat_window,
                         args=(before, geo, self.bridge),
+                        kwargs={
+                            "exclude": lambda: (
+                                {self._lines_monitor_hwnd}
+                                if getattr(self, "_lines_monitor_hwnd",
+                                           None) else set()),
+                            "avoid_title":
+                                (self.cfg.get("lines_chat") or {})
+                                .get("title") or "",
+                        },
                         daemon=True).start()
                 return
         # fallback: default browser
@@ -4781,8 +4799,11 @@ class AvatarWindow(QMainWindow):
         minimized on Windows. Explicit triggers launch at most once
         per registered URL per app session; the periodic check may
         force a relaunch when the page's heartbeat has gone stale
-        (its window was closed). The app never closes the window —
-        turning the setting off only stops future launches."""
+        (its window was closed). Turning the setting off only stops
+        future launches; it does not close a window already open.
+        On app exit, though, the monitor window this app launched
+        is closed together with the chat window while the monitor
+        is enabled (see _close_exit_windows)."""
         chat = self.cfg.get("lines_chat") or {}
         url = chat.get("url") or ""
         if force:
@@ -4811,10 +4832,13 @@ class AvatarWindow(QMainWindow):
         self._lines_monitor_last_launch_at = time.time()
         if sys.platform == "win32":
             # Chromium may restore the window after launch; find
-            # the new window and minimize it once it shows up.
+            # the new window and minimize it once it shows up. The
+            # found handle is reported back so the window's identity
+            # is tracked separately from the main chat window's.
             threading.Thread(
                 target=_minimize_new_window,
                 args=(before, chat.get("title") or ""),
+                kwargs={"on_found": self.bridge.lines_monitor_hwnd.emit},
                 daemon=True).start()
 
     def _check_lines_monitor(self):
@@ -4849,10 +4873,11 @@ class AvatarWindow(QMainWindow):
             except subprocess.TimeoutExpired:
                 proc.kill()
 
-    def _find_chat_hwnd(self):
+    def _find_chat_hwnd(self, exclude=None):
         # Fallback when the launch-time handle was not captured (e.g.
         # the browser reused an existing process): the Muse window
-        # sitting at the remembered chat geometry.
+        # sitting at the remembered chat geometry. Handles in
+        # `exclude` (e.g. the one-liner monitor window) never match.
         if sys.platform != "win32":
             return None
         geo = self.cfg.get("chat", {}).get("geometry") or {}
@@ -4862,6 +4887,8 @@ class AvatarWindow(QMainWindow):
         from ctypes import wintypes
         user32 = ctypes.windll.user32
         for hwnd, title, cls in _win32_windows():
+            if exclude and hwnd in exclude:
+                continue
             if cls != "Chrome_WidgetWin_1" or "muse" not in title.lower():
                 continue
             rect = wintypes.RECT()
@@ -4874,18 +4901,50 @@ class AvatarWindow(QMainWindow):
                 return hwnd
         return None
 
-    def _close_chat_window(self):
-        if not self.cfg.get("chat", {}).get("close_on_exit", True):
+    def _resolve_chat_hwnd(self):
+        """The main chat window's handle, never the monitor window's.
+
+        The launch-time capture can still collide with the one-liner
+        monitor window (a second Muse app window); if the tracked
+        handle turns out to be the monitor's, discard it and fall
+        back to the geometry search with the monitor excluded."""
+        monitor = getattr(self, "_lines_monitor_hwnd", None)
+        hwnd = getattr(self, "_chat_hwnd", None)
+        if hwnd and monitor and hwnd == monitor:
+            hwnd = None
+        if not hwnd:
+            hwnd = self._find_chat_hwnd(
+                exclude={monitor} if monitor else None)
+        return hwnd
+
+    def _close_exit_windows(self):
+        """Close the app-opened browser windows that exit owns: the
+        main chat window (when 「終了時にチャット窓も閉じる」 is
+        on) and, while the monitor is enabled, the one-liner monitor
+        window this app launched. The close set is decided by
+        core.exit_window_close_set from the separately tracked
+        handles; a window the user already closed is skipped."""
+        if sys.platform != "win32":
             return
-        hwnd = getattr(self, "_chat_hwnd", None) or self._find_chat_hwnd()
-        if hwnd and sys.platform == "win32":
-            import ctypes
-            # WM_CLOSE: only the window this app opened.
-            ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)
+        import ctypes
+        user32 = ctypes.windll.user32
+        targets = core.exit_window_close_set(
+            chat_hwnd=self._resolve_chat_hwnd(),
+            monitor_hwnd=getattr(self, "_lines_monitor_hwnd", None),
+            chat_close_enabled=self.cfg.get(
+                "chat", {}).get("close_on_exit", True),
+            monitor_enabled=bool(
+                self.cfg.get("lines_monitor_enabled", False)),
+            monitor_launched=bool(
+                getattr(self, "_lines_monitor_url", None)))
+        for _role, hwnd in targets:
+            if user32.IsWindow(hwnd):
+                # WM_CLOSE: only the windows this app opened.
+                user32.PostMessageW(hwnd, 0x0010, 0, 0)
 
     def quit_app(self):
         self._save_geometry()
-        self._close_chat_window()
+        self._close_exit_windows()
         self.close_launched_apps()
         QApplication.quit()
 
@@ -4895,7 +4954,7 @@ class AvatarWindow(QMainWindow):
             event.ignore()
             self.hide()
         else:
-            self._close_chat_window()
+            self._close_exit_windows()
             self.close_launched_apps()
             event.accept()
 
@@ -4928,7 +4987,7 @@ def _resolve_browser(chat):
     return ""
 
 
-def _minimize_new_window(before, title_hint=""):
+def _minimize_new_window(before, title_hint="", on_found=None):
     """Minimize the browser window that appeared after the `before`
     handle snapshot (Windows only; run in a thread).
 
@@ -4936,7 +4995,9 @@ def _minimize_new_window(before, title_hint=""):
     the window whose title mentions the expected text (here the
     registered chat's title) is preferred; any other new large
     browser window is taken after a grace period. Best effort:
-    gives up quietly after about 15 seconds."""
+    gives up quietly after about 15 seconds. The minimized window's
+    handle is reported through on_found (if given) so the app can
+    track the monitor window separately from the chat window."""
     import ctypes
     from ctypes import wintypes
     user32 = ctypes.windll.user32
@@ -4963,10 +5024,14 @@ def _minimize_new_window(before, title_hint=""):
                 continue  # permission bubbles and other small fry
             if title_hint and title_hint in title:
                 user32.ShowWindow(cand, 7)  # SW_SHOWMINNOACTIVE
+                if on_found:
+                    on_found(cand)
                 return
             fallback = fallback or cand
         if fallback is not None and time.time() > deadline - 9:
             user32.ShowWindow(fallback, 7)  # SW_SHOWMINNOACTIVE
+            if on_found:
+                on_found(fallback)
             return
         time.sleep(0.5)
     print("[yomuse-home] lines monitor window not found; "
@@ -5004,7 +5069,8 @@ def _win32_window_handles():
     return {hwnd for hwnd, _title, _cls in _win32_windows()}
 
 
-def _watch_chat_window(before, geo, bridge):
+def _watch_chat_window(before, geo, bridge, exclude=None,
+                       avoid_title=""):
     """Place the new chat window at geo, then remember manual moves.
 
     Chromium restores its saved size/position after launch and mixed
@@ -5012,6 +5078,15 @@ def _watch_chat_window(before, geo, bridge):
     actual rect matches, like the earlier PowerShell launcher did.
     Afterwards poll the rect; when the user moves/resizes it and it
     settles, report the new geometry so it is saved for next launch.
+
+    `exclude` is an optional callable returning window handles to
+    never mistake for the chat window (the one-liner monitor window,
+    once its handle is known); it is consulted on every scan because
+    that handle may arrive while this watcher is still looking.
+    A new window whose title contains `avoid_title` (the monitor
+    chat's title) is likewise deprioritised to a last-resort
+    fallback, so the back-to-back monitor launch cannot win the
+    title heuristic race before its handle is known.
     """
     import ctypes
     from ctypes import wintypes
@@ -5034,19 +5109,27 @@ def _watch_chat_window(before, geo, bridge):
     deadline = time.time() + 15
     while time.time() < deadline and hwnd is None:
         fallback = None
+        avoided = None
+        excluded = exclude() if exclude else set()
         for cand, title, cls in _win32_windows():
-            if cand in before or not cls.startswith("Chrome_WidgetWin"):
+            if cand in before or cand in excluded \
+                    or not cls.startswith("Chrome_WidgetWin"):
                 continue
             rect = rect_of(cand)
             if not rect or rect[2] < 300 or rect[3] < 300:
                 continue  # permission bubbles and other small fry
+            if avoid_title and avoid_title in title:
+                avoided = avoided or cand  # likely the monitor window
+                continue
             low = title.lower()
             if any(k in low for k in ("muse", "lucy")) or tr("チャット") in title:
                 hwnd = cand
                 break
             fallback = fallback or cand
-        if hwnd is None and fallback is not None and time.time() > deadline - 9:
-            hwnd = fallback  # title never matched; take the new window
+        if hwnd is None and time.time() > deadline - 9:
+            # Title never matched; take the new window (a window we
+            # avoided only as the very last resort).
+            hwnd = fallback or avoided
         if hwnd is None:
             time.sleep(0.5)
     if hwnd is None:
