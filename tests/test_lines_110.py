@@ -6,10 +6,8 @@ Stdlib unittest, no GUI and no network:
 
     python -m unittest discover -s tests -v
 """
-import ast
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
@@ -220,7 +218,8 @@ def _monitor_cfg(enabled=True, url="https://muse.ai/chat/cid-1",
 
 class LinesMonitorLaunchTests(unittest.TestCase):
     """Explicit triggers: at most one launch per registered URL per
-    app session."""
+    app session. There is no liveness exception — a window the user
+    closed stays closed until the next app start."""
 
     def test_disabled_never_launches(self):
         self.assertFalse(core.lines_monitor_should_launch(
@@ -242,39 +241,6 @@ class LinesMonitorLaunchTests(unittest.TestCase):
         self.assertFalse(core.lines_monitor_should_launch(
             _monitor_cfg(), "https://muse.ai/chat/cid-1"))
 
-    def test_same_url_dead_window_relaunches(self):
-        # #29: the launched window was closed; its tracked handle
-        # proves it, so the same URL launches again.
-        self.assertTrue(core.lines_monitor_should_launch(
-            _monitor_cfg(), "https://muse.ai/chat/cid-1",
-            window_alive=False))
-
-    def test_same_url_live_window_stays(self):
-        self.assertFalse(core.lines_monitor_should_launch(
-            _monitor_cfg(), "https://muse.ai/chat/cid-1",
-            window_alive=True))
-
-    def test_same_url_unknown_window_stays(self):
-        # Handle never captured (or platform cannot tell): keep
-        # the conservative no-duplicate behaviour.
-        self.assertFalse(core.lines_monitor_should_launch(
-            _monitor_cfg(), "https://muse.ai/chat/cid-1",
-            window_alive=None))
-
-    def test_new_registration_launches_despite_live_window(self):
-        self.assertTrue(core.lines_monitor_should_launch(
-            _monitor_cfg(), "https://muse.ai/chat/other",
-            window_alive=True))
-
-    def test_dead_window_never_launches_when_disabled(self):
-        self.assertFalse(core.lines_monitor_should_launch(
-            _monitor_cfg(enabled=False),
-            "https://muse.ai/chat/cid-1", window_alive=False))
-
-    def test_dead_window_never_launches_when_unregistered(self):
-        self.assertFalse(core.lines_monitor_should_launch(
-            _monitor_cfg(url=None), None, window_alive=False))
-
     def test_new_registration_launches(self):
         self.assertTrue(core.lines_monitor_should_launch(
             _monitor_cfg(), "https://muse.ai/chat/other"))
@@ -284,161 +250,81 @@ class LinesMonitorLaunchTests(unittest.TestCase):
         self.assertFalse(core.lines_monitor_should_launch({}))
 
 
-class LinesMonitorReopenTests(unittest.TestCase):
-    """Once per posting cycle, 60 s before the next post is due
-    (anchor + interval), relaunch if no heartbeat arrived during
-    the current cycle. The test cfg posts hourly (interval 3600),
-    so with anchor A the decision moment is A + 3540."""
-
-    A = 100_000.0            # anchor (last receipt)
-    DECIDE = A + 3540        # A + 3600 - 60
-
-    def reopen(self, cfg, heartbeat=0.0, launch=0.0, started=0.0,
-               now=None):
-        return core.lines_monitor_should_reopen(
-            cfg, heartbeat, launch, started,
-            now=self.DECIDE if now is None else now)
-
-    def cfg(self, **extra):
-        return _monitor_cfg(lines_last_received_at=self.A, **extra)
-
-    def test_silent_cycle_reopens_at_decision(self):
-        # Last beat is from before the anchor: the window is gone.
-        self.assertTrue(self.reopen(
-            self.cfg(), heartbeat=self.A - 3600))
-
-    def test_before_decision_moment_waits(self):
-        self.assertFalse(self.reopen(
-            self.cfg(), heartbeat=0.0, now=self.A + 1800))
-
-    def test_beat_during_cycle_stays(self):
-        self.assertFalse(self.reopen(
-            self.cfg(), heartbeat=self.A + 100))
-
-    def test_beat_within_lead_before_anchor_stays(self):
-        # Beats are not phase-aligned: a beat 30 s before the
-        # anchor implies the next lands before the post is due.
-        self.assertFalse(self.reopen(
-            self.cfg(), heartbeat=self.A - 30))
-
-    def test_launch_this_cycle_not_repeated(self):
-        self.assertFalse(self.reopen(
-            self.cfg(), heartbeat=0.0, launch=self.DECIDE))
-
-    def test_launch_grace_blocks(self):
-        # Launched 30 s ago and still loading: no duplicate.
-        self.assertFalse(self.reopen(
-            self.cfg(), heartbeat=0.0, launch=self.DECIDE - 30))
-
-    def test_startup_grace_blocks(self):
-        # The app restarted 100 s ago; an already-open page has
-        # not had a full beat period to check in with this
-        # instance yet.
-        self.assertFalse(self.reopen(
-            self.cfg(), heartbeat=0.0, started=self.DECIDE - 100))
-
-    def test_anchor_rolls_over_elapsed_cycles(self):
-        # No receipt for two more cycles: the decision recurs,
-        # anchored at A + 2 intervals.
-        now = self.A + 2 * 3600 + 3540
-        self.assertTrue(self.reopen(
-            self.cfg(), heartbeat=0.0, now=now))
-        # ... but a beat in that later cycle still counts.
-        self.assertFalse(self.reopen(
-            self.cfg(), heartbeat=self.A + 2 * 3600 + 10, now=now))
-
-    def test_disabled_never_reopens(self):
-        self.assertFalse(self.reopen(
-            _monitor_cfg(enabled=False,
-                         lines_last_received_at=self.A)))
-
-    def test_unregistered_never_reopens(self):
-        self.assertFalse(self.reopen(
-            _monitor_cfg(url=None, lines_last_received_at=self.A)))
-
-
-class LinesMonitorDeadWindowReopenTests(unittest.TestCase):
-    """Fast path (#29): a tracked handle that provably no longer
-    exists means the window was closed — relaunch promptly, without
-    the anchor decision or the startup grace, but never in a flap
-    loop (one relaunch per cooldown) and never on a guess (handle
-    alive or unknown stays with the heartbeat backstop)."""
-
-    NOW = 500_000.0
-    COOLDOWN = core.MONITOR_DEAD_RELAUNCH_COOLDOWN_SEC
-
-    def dead(self, cfg, alive=False, launch=0.0, now=None):
-        return core.lines_monitor_should_reopen_dead_window(
-            cfg, alive, launch, now=self.NOW if now is None else now)
-
-    def test_dead_window_relaunches(self):
-        self.assertTrue(self.dead(_monitor_cfg()))
-
-    def test_dead_window_within_cooldown_waits(self):
-        self.assertFalse(self.dead(
-            _monitor_cfg(), launch=self.NOW - 30))
-
-    def test_dead_window_at_cooldown_boundary_relaunches(self):
-        self.assertTrue(self.dead(
-            _monitor_cfg(), launch=self.NOW - self.COOLDOWN))
-
-    def test_just_launched_never_relaunches(self):
-        self.assertFalse(self.dead(_monitor_cfg(), launch=self.NOW))
-
-    def test_live_window_stays(self):
-        self.assertFalse(self.dead(_monitor_cfg(), alive=True))
-
-    def test_unknown_window_stays(self):
-        self.assertFalse(self.dead(_monitor_cfg(), alive=None))
-
-    def test_disabled_never_relaunches(self):
-        self.assertFalse(self.dead(_monitor_cfg(enabled=False)))
-
-    def test_unregistered_never_relaunches(self):
-        self.assertFalse(self.dead(_monitor_cfg(url=None)))
-
-    def test_registered_without_url_never_relaunches(self):
-        self.assertFalse(self.dead(_monitor_cfg(url="")))
-
-    def test_missing_config(self):
-        self.assertFalse(self.dead(None))
-        self.assertFalse(self.dead({}))
-
-
-class LinesMonitorAnchorTests(unittest.TestCase):
-    """Fresh setup: no receipt yet, so the persisted enable /
-    register timestamp anchors the schedule; once a receipt
-    exists it takes over as the anchor."""
-
-    A = 200_000.0
-    DECIDE = A + 3540  # hourly interval, as in _monitor_cfg
-
-    def test_anchor_prefers_receipt(self):
-        cfg = _monitor_cfg(lines_last_received_at=self.A,
-                           lines_monitor_anchor_at=self.A - 5000)
-        self.assertEqual(core.lines_monitor_anchor(cfg), self.A)
-
-    def test_anchor_falls_back_to_enable_time(self):
-        cfg = _monitor_cfg(lines_monitor_anchor_at=self.A)
-        self.assertEqual(core.lines_monitor_anchor(cfg), self.A)
-
-    def test_no_anchor_no_decision(self):
-        self.assertEqual(core.lines_monitor_anchor(_monitor_cfg()), 0.0)
-        self.assertFalse(core.lines_monitor_should_reopen(
-            _monitor_cfg(), 0.0, 0.0, 0.0, now=self.DECIDE))
-
-    def test_fallback_anchor_drives_decision(self):
-        cfg = _monitor_cfg(lines_monitor_anchor_at=self.A)
-        self.assertTrue(core.lines_monitor_should_reopen(
-            cfg, 0.0, 0.0, 0.0, now=self.DECIDE))
-        self.assertFalse(core.lines_monitor_should_reopen(
-            cfg, self.A + 60, 0.0, 0.0, now=self.DECIDE))
+class LinesMonitorAnchorKeyTests(unittest.TestCase):
+    """The liveness schedule is gone, but the lines_monitor_anchor_at
+    config key stays: existing installs carry a value for it, and it
+    is one of the profile-volatile keys, so dropping it would change
+    those users' profile hashes for no benefit. Nothing writes the
+    key any more."""
 
     def test_anchor_key_is_volatile_and_defaulted(self):
         cfg = core.load_config("/nonexistent/config.json")
         self.assertIsNone(cfg["lines_monitor_anchor_at"])
         self.assertIn("lines_monitor_anchor_at",
                       core._PROFILE_VOLATILE_KEYS)
+
+
+class MonitorWindowCandidateTests(unittest.TestCase):
+    """core.monitor_window_candidate_decision: the launch watcher
+    picks the monitor window circumstantially — a title can never
+    be an identity key, because every Muse page shares one."""
+
+    NEW = 777          # a handle that appeared after the snapshot
+    CHAT = 555         # the main chat window's handle
+    BEFORE = {111, 222}
+    NOW = 1_000.0
+    ACCEPT_AFTER = NOW - 60   # grace already elapsed
+    TITLE = "チャット — lucy"  # the settled title every Muse page has
+
+    def decide(self, hwnd=NEW, **over):
+        args = dict(title=self.TITLE, class_name="Chrome_WidgetWin_1",
+                    width=800, height=600, before=self.BEFORE,
+                    excluded={self.CHAT}, now=self.NOW,
+                    accept_after=self.ACCEPT_AFTER)
+        args.update(over)
+        return core.monitor_window_candidate_decision(hwnd, **args)
+
+    def test_window_in_snapshot_is_rejected(self):
+        self.assertEqual(self.decide(hwnd=111), "reject")
+        self.assertEqual(self.decide(hwnd=222), "reject")
+
+    def test_chat_window_is_rejected(self):
+        self.assertEqual(self.decide(hwnd=self.CHAT), "reject")
+
+    def test_transient_title_waits(self):
+        # Title still the URL: the page is loading, so the window
+        # is not judged yet — even past the grace moment.
+        self.assertEqual(
+            self.decide(title="https://muse.ai/thread/abc"), "wait")
+        self.assertEqual(self.decide(title="muse.ai"), "wait")
+
+    def test_too_small_is_rejected(self):
+        self.assertEqual(self.decide(width=299), "reject")
+        self.assertEqual(self.decide(height=120), "reject")
+
+    def test_non_chromium_window_is_rejected(self):
+        self.assertEqual(self.decide(class_name="Notepad"), "reject")
+        self.assertEqual(self.decide(class_name=""), "reject")
+
+    def test_clean_new_window_after_grace_is_accepted(self):
+        self.assertEqual(self.decide(), "accept")
+
+    def test_clean_new_window_before_grace_waits(self):
+        self.assertEqual(
+            self.decide(accept_after=self.NOW + 60), "wait")
+        # Exactly at the grace moment the window counts.
+        self.assertEqual(
+            self.decide(accept_after=self.NOW), "accept")
+
+    def test_rejections_beat_the_grace_wait(self):
+        # A hard rejection stays a rejection even inside the grace
+        # period: the watcher must not hold onto hopeless windows.
+        self.assertEqual(
+            self.decide(hwnd=111, accept_after=self.NOW + 60),
+            "reject")
+        self.assertEqual(
+            self.decide(width=10, accept_after=self.NOW + 60),
+            "reject")
 
 
 class ExitWindowCloseSetTests(unittest.TestCase):
@@ -729,60 +615,6 @@ class StateSlotSwitchTests(unittest.TestCase):
                 self.assertEqual(
                     core.state_slot_switch_mode(form, path) == "instant",
                     core.state_slot_switch_instant(form, path))
-
-
-class MonitorDebugLogTests(unittest.TestCase):
-    """The monitor lifecycle log helper (#29 diagnostics) lives in
-    app.py, which needs PySide6 to import; extract just the
-    function definition and exec it with the module globals it
-    uses (time, Path, MONITOR_DEBUG_LOG_PATH)."""
-
-    @classmethod
-    def setUpClass(cls):
-        root = Path(__file__).resolve().parent.parent
-        tree = ast.parse((root / "app.py").read_text(encoding="utf-8"))
-        node = next(n for n in tree.body
-                    if isinstance(n, ast.FunctionDef)
-                    and n.name == "_monitor_debug_log")
-        cls.namespace = {"time": time, "Path": Path,
-                         "MONITOR_DEBUG_LOG_PATH": None}
-        exec(compile(ast.Module(body=[node], type_ignores=[]),
-                     "app.py", "exec"), cls.namespace)
-        cls.log = staticmethod(cls.namespace["_monitor_debug_log"])
-
-    def test_writes_timestamped_line_to_given_path(self):
-        with tempfile.TemporaryDirectory() as td:
-            target = Path(td) / "monitor-debug.log"
-            self.log("hello monitor", path=target)
-            self.log("second line", path=target)
-            lines = target.read_text(encoding="utf-8").splitlines()
-            self.assertEqual(len(lines), 2)
-            self.assertRegex(
-                lines[0],
-                r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] "
-                r"hello monitor$")
-            self.assertTrue(lines[1].endswith("] second line"))
-
-    def test_defaults_to_the_module_log_path(self):
-        with tempfile.TemporaryDirectory() as td:
-            target = Path(td) / "monitor-debug.log"
-            self.namespace["MONITOR_DEBUG_LOG_PATH"] = target
-            try:
-                self.log("default path")
-            finally:
-                self.namespace["MONITOR_DEBUG_LOG_PATH"] = None
-            self.assertIn("default path",
-                          target.read_text(encoding="utf-8"))
-
-    def test_swallows_write_errors(self):
-        with tempfile.TemporaryDirectory() as td:
-            blocker = Path(td) / "blocker"
-            blocker.write_text("not a directory", encoding="utf-8")
-            # open() raises NotADirectoryError inside the helper;
-            # it must not propagate.
-            self.log("boom", path=blocker / "monitor-debug.log")
-            # A directory as the target raises IsADirectoryError.
-            self.log("boom", path=Path(td))
 
 
 if __name__ == "__main__":

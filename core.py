@@ -726,7 +726,9 @@ DEFAULT_CONFIG = {
     "lines_prompt_generated_with": None,  # snapshot for mismatch detection
     "lines_chat": None,        # registered one-liner chat {chat_id, title, url}
     "lines_monitor_enabled": False,  # ひとこと監視モニター (opt-in)
-    "lines_monitor_anchor_at": None,  # monitor schedule fallback anchor
+    "lines_monitor_anchor_at": None,  # legacy key (nothing writes it
+    # any more; kept so existing configs and profile hashes are
+    # unchanged — it is in _PROFILE_VOLATILE_KEYS)
     "lines_monitor_geometry": None,  # monitor window normal rect {x,y,w,h}
     "first_run_done": False,
 }
@@ -1138,140 +1140,69 @@ def lines_sync_payload(cfg):
             "heartbeat_sec": lines_posting_interval_sec(cfg)}
 
 
-def lines_monitor_should_launch(cfg, launched_url=None,
-                                window_alive=None):
-    """Whether an explicit trigger (app startup, the monitor being
-    switched on, a registration change) should open the
+def lines_monitor_should_launch(cfg, launched_url=None):
+    """Whether an explicit trigger (app startup, settings apply /
+    save, a registration change) should open the
     ひとこと監視モニター window: only while the monitor is enabled
-    and a lines chat with a URL is registered, and either that URL
-    has not been launched yet this app session, or the window it was
-    launched into is provably gone (#29). Turning the monitor off
+    and a lines chat with a URL is registered, and that URL has not
+    been launched yet this app session. Turning the monitor off
     never launches, and re-registering a different chat launches the
-    new one.
-
-    `window_alive` is the liveness of the tracked window handle:
-    True (still exists), False (provably closed), or None (handle
-    never captured, or the platform cannot tell). The dead case is
-    the exception to the once-per-session rule — a monitor window
-    the user closed must not stay dead until the app restarts just
-    because its URL matches the launched one. None keeps the
-    conservative no-duplicate behaviour."""
+    new one. There is deliberately no liveness input: a window the
+    user closed stays closed until the next app start, when this
+    same trigger launches it again."""
     if not cfg or not cfg.get("lines_monitor_enabled", False):
         return False
     chat = cfg.get("lines_chat") or {}
     url = chat.get("url") or ""
     if not url:
         return False
-    if url != launched_url:
-        return True
-    return window_alive is False
+    return url != launched_url
 
 
-# The monitor only has to guarantee its window is open before the
-# next scheduled post lands, so the page heartbeats just once per
-# posting cycle (period = the posting interval itself) and the app
-# makes its liveness decision once per cycle, shortly before the
-# next post is due.
-MONITOR_DECISION_LEAD_SEC = 60      # decide this long before the due post
-MONITOR_LAUNCH_GRACE_MAX_SEC = 120  # a slow page load must not retrigger
+# Smallest edge (px) a window must have on both axes to count as a
+# real browser window for the monitor launch watcher; Chromium's
+# permission bubbles and other small fry fall below it.
+MONITOR_WINDOW_MIN_EDGE = 300
 
 
-def lines_monitor_anchor(cfg):
-    """Anchor timestamp for the monitor schedule: the last receipt
-    time once any post has been received; before that (fresh setup)
-    the persisted timestamp of when the monitor was enabled or the
-    chat registered, whichever happened later. 0 when neither
-    exists."""
-    cfg = cfg or {}
-    return cfg.get("lines_last_received_at") \
-        or cfg.get("lines_monitor_anchor_at") or 0.0
+def monitor_window_candidate_decision(hwnd, *, title, class_name,
+                                      width, height, before, excluded,
+                                      now, accept_after):
+    """Judge one window seen by the monitor launch watcher.
 
+    The watcher scans the visible top-level windows after launching
+    the monitor's --app window and must pick out exactly that new
+    window to minimize. A window's title can never be the identity
+    key — every Muse page shares the same title — so identity is
+    purely circumstantial: the window appeared after the pre-launch
+    snapshot (`before`), it is not the main chat window (`excluded`,
+    consulted live because that handle may arrive mid-scan), it is
+    a Chromium window, and it is big enough to be a real browser
+    window. Returns:
 
-def lines_monitor_should_reopen(cfg, last_heartbeat_at=0.0,
-                                last_launch_at=0.0,
-                                session_started_at=0.0, now=None):
-    """Whether the periodic check should relaunch the monitor
-    window for the upcoming posting cycle.
-
-    The next post is expected at anchor + interval (the anchor
-    rolls forward over elapsed cycles while no receipt arrives).
-    The decision is made once, MONITOR_DECISION_LEAD_SEC before
-    that moment (at half the interval for very short intervals):
-    relaunch only if no heartbeat arrived during the current
-    cycle. Guards: a restarted app gets one beat period to hear
-    from an already-open page before judging it dead, a launch
-    already made for this cycle is not repeated, and a launch
-    moments ago still loading is given a grace period."""
-    if now is None:
-        now = time.time()
-    if not cfg or not cfg.get("lines_monitor_enabled", False):
-        return False
-    chat = cfg.get("lines_chat") or {}
-    if not (chat.get("url") or ""):
-        return False
-    interval = lines_posting_interval_sec(cfg)
-    if interval <= 0:
-        return False
-    anchor = lines_monitor_anchor(cfg)
-    if not anchor:
-        return False
-    if now - (session_started_at or 0) < interval:
-        return False
-    if now >= anchor + interval:
-        anchor += int((now - anchor) // interval) * interval
-    lead = min(float(MONITOR_DECISION_LEAD_SEC), interval / 2)
-    decision_at = anchor + interval - lead
-    if now < decision_at:
-        return False
-    if (last_launch_at or 0) >= decision_at:
-        return False  # this cycle's decision already acted on
-    if now - (last_launch_at or 0) \
-            < min(float(MONITOR_LAUNCH_GRACE_MAX_SEC), float(interval)):
-        return False  # launched moments ago; page may still load
-    # A beat during this cycle means the window exists. A beat
-    # within the lead before the anchor also counts: beats are not
-    # phase-aligned with the cycle, and such a beat implies the
-    # next one lands before the post is due.
-    if (last_heartbeat_at or 0) >= anchor - lead:
-        return False
-    return True
-
-
-# A tracked window handle that provably no longer exists is a fact,
-# not a schedule question: the periodic check may relaunch at once
-# instead of waiting for the cycle decision above — but never in a
-# flap loop if the browser keeps dying on launch.
-MONITOR_DEAD_RELAUNCH_COOLDOWN_SEC = 120
-
-
-def lines_monitor_should_reopen_dead_window(cfg, window_alive=None,
-                                            last_launch_at=0.0,
-                                            now=None):
-    """Fast path for the periodic check (#29): the tracked monitor
-    window handle is provably dead (`window_alive` is False — the
-    window was closed), so relaunch promptly rather than waiting
-    for the anchor/heartbeat decision in
-    lines_monitor_should_reopen, whose startup grace alone can
-    postpone recovery by a full posting interval after every app
-    restart. The heartbeat logic stays as the backstop for the
-    unknown case: window_alive True or None (handle never captured,
-    or the platform cannot tell) never fires here. Anti-flap: at
-    most one such relaunch per MONITOR_DEAD_RELAUNCH_COOLDOWN_SEC,
-    and never when a launch just happened (its window may still be
-    on its way up, handle not yet captured)."""
-    if now is None:
-        now = time.time()
-    if window_alive is not False:
-        return False
-    if not cfg or not cfg.get("lines_monitor_enabled", False):
-        return False
-    chat = cfg.get("lines_chat") or {}
-    if not (chat.get("url") or ""):
-        return False
-    if now - (last_launch_at or 0) \
-            < MONITOR_DEAD_RELAUNCH_COOLDOWN_SEC:
-        return False  # launched moments ago / just relaunched
-    return True
+    - "reject": this window can never be the monitor window
+      (already in the snapshot, the chat window, not Chromium, or
+      too small);
+    - "wait": it might become acceptable on a later scan — its
+      title is still its URL (the page is still loading, so the
+      window may yet turn out to be something else), or it is a
+      clean new window but the post-launch grace period
+      (`accept_after`, an absolute timestamp) has not elapsed, so
+      an early transient window is not seized by mistake;
+    - "accept": a clean new window once the grace has elapsed.
+    """
+    if hwnd in (before or ()) or hwnd in (excluded or ()):
+        return "reject"
+    if not (class_name or "").startswith("Chrome_WidgetWin"):
+        return "reject"
+    if width < MONITOR_WINDOW_MIN_EDGE \
+            or height < MONITOR_WINDOW_MIN_EDGE:
+        return "reject"
+    if window_title_is_transient(title):
+        return "wait"
+    if now < accept_after:
+        return "wait"
+    return "accept"
 
 
 def exit_window_close_set(chat_hwnd=None, monitor_hwnd=None,
