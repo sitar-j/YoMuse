@@ -6,8 +6,10 @@ Stdlib unittest, no GUI and no network:
 
     python -m unittest discover -s tests -v
 """
+import ast
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -727,6 +729,60 @@ class StateSlotSwitchTests(unittest.TestCase):
                 self.assertEqual(
                     core.state_slot_switch_mode(form, path) == "instant",
                     core.state_slot_switch_instant(form, path))
+
+
+class MonitorDebugLogTests(unittest.TestCase):
+    """The monitor lifecycle log helper (#29 diagnostics) lives in
+    app.py, which needs PySide6 to import; extract just the
+    function definition and exec it with the module globals it
+    uses (time, Path, MONITOR_DEBUG_LOG_PATH)."""
+
+    @classmethod
+    def setUpClass(cls):
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / "app.py").read_text(encoding="utf-8"))
+        node = next(n for n in tree.body
+                    if isinstance(n, ast.FunctionDef)
+                    and n.name == "_monitor_debug_log")
+        cls.namespace = {"time": time, "Path": Path,
+                         "MONITOR_DEBUG_LOG_PATH": None}
+        exec(compile(ast.Module(body=[node], type_ignores=[]),
+                     "app.py", "exec"), cls.namespace)
+        cls.log = staticmethod(cls.namespace["_monitor_debug_log"])
+
+    def test_writes_timestamped_line_to_given_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "monitor-debug.log"
+            self.log("hello monitor", path=target)
+            self.log("second line", path=target)
+            lines = target.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 2)
+            self.assertRegex(
+                lines[0],
+                r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] "
+                r"hello monitor$")
+            self.assertTrue(lines[1].endswith("] second line"))
+
+    def test_defaults_to_the_module_log_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "monitor-debug.log"
+            self.namespace["MONITOR_DEBUG_LOG_PATH"] = target
+            try:
+                self.log("default path")
+            finally:
+                self.namespace["MONITOR_DEBUG_LOG_PATH"] = None
+            self.assertIn("default path",
+                          target.read_text(encoding="utf-8"))
+
+    def test_swallows_write_errors(self):
+        with tempfile.TemporaryDirectory() as td:
+            blocker = Path(td) / "blocker"
+            blocker.write_text("not a directory", encoding="utf-8")
+            # open() raises NotADirectoryError inside the helper;
+            # it must not propagate.
+            self.log("boom", path=blocker / "monitor-debug.log")
+            # A directory as the target raises IsADirectoryError.
+            self.log("boom", path=Path(td))
 
 
 if __name__ == "__main__":

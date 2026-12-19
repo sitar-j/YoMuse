@@ -55,6 +55,27 @@ APP_NAME = "YoMuse"
 GADGET_NAME = "YoMuse Home"
 APP_VERSION = "1.10"
 
+MONITOR_DEBUG_LOG_PATH = CONFIG_PATH.parent / "monitor-debug.log"
+
+
+def _monitor_debug_log(message, path=None):
+    """Append one timestamped line to the one-liner monitor's
+    lifecycle log (monitor-debug.log, next to the config file).
+
+    Diagnostics only (#29): the packaged build has no visible
+    stdout, so the monitor's launch / watcher / heartbeat decisions
+    are mirrored to this file, where they can be read back from
+    disk while diagnosing why a closed monitor window did or did
+    not come back. Logging must never break the app — every
+    failure is swallowed."""
+    try:
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        target = Path(path) if path is not None else MONITOR_DEBUG_LOG_PATH
+        with open(target, "a", encoding="utf-8") as fh:
+            fh.write(f"[{stamp}] {message}\n")
+    except Exception:
+        pass
+
 # Four layouts only: monitor orientation does not matter, the window
 # shape does. 2 columns (face right/left) or 2 rows (face top/bottom).
 LAYOUTS = {
@@ -3381,6 +3402,7 @@ class SettingsDialog(QDialog):
         self.cfg["lines_monitor_anchor_at"] = time.time()
         core.save_json(CONFIG_PATH, self.cfg)
         self._refresh_lines_chat_label()
+        _monitor_debug_log(f"lines chat registered: chat_id={cid}")
         # With the monitor on, a (re-)registration launches the
         # newly registered chat's window right away.
         self.main.launch_lines_monitor()
@@ -3389,8 +3411,11 @@ class SettingsDialog(QDialog):
         self.cfg["lines_chat"] = None
         core.save_json(CONFIG_PATH, self.cfg)
         self._refresh_lines_chat_label()
+        _monitor_debug_log("lines chat registration cleared")
 
     def _toggle_lines_monitor(self, checked):
+        _monitor_debug_log(
+            f"monitor toggled {'ON' if checked else 'OFF'} (settings)")
         self.cfg["lines_monitor_enabled"] = bool(checked)
         if checked:
             # Fallback schedule anchor until the first real
@@ -4531,6 +4556,8 @@ class AvatarWindow(QMainWindow):
         self._lines_monitor_url = None  # monitor URL launched this session
         self._lines_monitor_hwnd = None  # its window handle, once found
         self._lines_monitor_last_launch_at = 0.0
+        self._dbg_hb_chat_id = None   # heartbeat chat_id last logged (#29)
+        self._dbg_hb_launch_at = 0.0  # launch the last logged beat followed
         # Chat-window capture gate (startup identity): while a chat
         # launch's window has not been captured yet, the one-liner
         # monitor launch is deferred, so the two windows can never
@@ -5730,6 +5757,8 @@ class AvatarWindow(QMainWindow):
         force = self._monitor_deferred_force
         self._monitor_deferred_force = None
         self._monitor_defer_timer.stop()
+        _monitor_debug_log(
+            f"deferred monitor launch flushed (force={force})")
         self._do_launch_lines_monitor(force)
 
     def _lines_monitor_window_alive(self):
@@ -5766,14 +5795,23 @@ class AvatarWindow(QMainWindow):
         is enabled (see _close_exit_windows)."""
         chat = self.cfg.get("lines_chat") or {}
         url = chat.get("url") or ""
+        enabled = bool(self.cfg.get("lines_monitor_enabled", False))
         if force:
-            if not self.cfg.get("lines_monitor_enabled", False) \
-                    or not url:
+            if not enabled or not url:
+                _monitor_debug_log(
+                    f"launch_lines_monitor(force=True): skipped "
+                    f"(enabled={enabled} has_url={bool(url)})")
                 return
-        elif not core.lines_monitor_should_launch(
-                self.cfg, self._lines_monitor_url,
-                self._lines_monitor_window_alive()):
-            return
+        else:
+            alive = self._lines_monitor_window_alive()
+            if not core.lines_monitor_should_launch(
+                    self.cfg, self._lines_monitor_url, alive):
+                _monitor_debug_log(
+                    f"launch_lines_monitor: skipped by gate "
+                    f"(enabled={enabled} has_url={bool(url)} "
+                    f"url_matches={self._lines_monitor_url == url} "
+                    f"window_alive={alive})")
+                return
         # Startup identity gate: while the chat window launched
         # just before this one has not been captured yet, defer.
         # The two launches used to race — each watcher snapshotted
@@ -5795,7 +5833,12 @@ class AvatarWindow(QMainWindow):
                 self._monitor_defer_timer.start()
             print("[yomuse-home] lines monitor launch deferred "
                   "until the chat window is captured")
+            _monitor_debug_log(
+                f"launch_lines_monitor(force={force}): deferred "
+                f"by chat-capture gate")
             return
+        _monitor_debug_log(
+            f"launch_lines_monitor(force={force}): launching")
         self._do_launch_lines_monitor(force)
 
     def _do_launch_lines_monitor(self, force=False):
@@ -5809,6 +5852,9 @@ class AvatarWindow(QMainWindow):
             self._lines_monitor_url = url
             self._lines_monitor_hwnd = None  # no handle is tracked
             self._lines_monitor_last_launch_at = time.time()
+            _monitor_debug_log(
+                "monitor launch: fallback webbrowser (no browser "
+                "resolved; plain tab, no handle tracked)")
             return
         before = _win32_window_handles() \
             if sys.platform == "win32" else set()
@@ -5824,12 +5870,16 @@ class AvatarWindow(QMainWindow):
                              + core.monitor_launch_args(restore_rect))
         except Exception as e:
             print(f"[yomuse-home] lines monitor launch failed: {e}")
+            _monitor_debug_log(f"monitor launch failed: {e}")
             return
         self._lines_monitor_url = url
         # The previous window's handle belongs to a launch that is
         # being replaced; the minimizer below reports the new one.
         self._lines_monitor_hwnd = None
         self._lines_monitor_last_launch_at = time.time()
+        _monitor_debug_log(
+            f"monitor launch: --app started "
+            f"(restore_rect={restore_rect})")
         if sys.platform == "win32":
             # Chromium may restore the window after launch; find
             # the new window and minimize it once it shows up. The
@@ -5895,6 +5945,9 @@ class AvatarWindow(QMainWindow):
             self.cfg["lines_monitor_geometry"] = \
                 core.normalize_monitor_geometry(current)
             core.save_json(CONFIG_PATH, self.cfg)
+            _monitor_debug_log(
+                f"monitor geometry stored: "
+                f"{self.cfg['lines_monitor_geometry']}")
 
     def _check_lines_monitor(self):
         """Reopen the monitor window when it is gone. Fast path
@@ -5909,22 +5962,58 @@ class AvatarWindow(QMainWindow):
         their own, nothing reloads it — so this is only about
         existence."""
         self._capture_monitor_geometry()
+        now = time.time()
+        alive = self._lines_monitor_window_alive()
+        # Heartbeat receipt logging (#29 diagnostics): a beat is
+        # logged only when the beating chat changes, or for the
+        # first beat seen after a launch — the check line below
+        # carries the ongoing beat age, so beats are not logged
+        # one by one.
+        hb_at = getattr(self.hub, "lines_heartbeat_at", None)
+        hb_chat = getattr(self.hub, "lines_heartbeat_chat_id", None)
+        if hb_at:
+            if hb_chat != self._dbg_hb_chat_id:
+                _monitor_debug_log(
+                    f"heartbeat received: chat_id={hb_chat}")
+                self._dbg_hb_chat_id = hb_chat
+                self._dbg_hb_launch_at = \
+                    self._lines_monitor_last_launch_at
+            elif hb_at > self._lines_monitor_last_launch_at \
+                    and self._dbg_hb_launch_at \
+                    != self._lines_monitor_last_launch_at:
+                _monitor_debug_log(
+                    f"heartbeat received (first after launch): "
+                    f"chat_id={hb_chat}")
+                self._dbg_hb_launch_at = \
+                    self._lines_monitor_last_launch_at
+        heartbeat = hb_at or 0.0
+        chat = self.cfg.get("lines_chat") or {}
+        if hb_chat != (chat.get("chat_id") or None):
+            heartbeat = 0.0  # beats from some other chat do not count
         if core.lines_monitor_should_reopen_dead_window(
-                self.cfg, self._lines_monitor_window_alive(),
-                self._lines_monitor_last_launch_at):
+                self.cfg, alive, self._lines_monitor_last_launch_at):
+            branch = "fast-path relaunch"
+        elif core.lines_monitor_should_reopen(
+                self.cfg, heartbeat,
+                self._lines_monitor_last_launch_at,
+                self._session_started_at):
+            branch = "backstop relaunch"
+        else:
+            branch = "none"
+        hb_age = int(now - heartbeat) if heartbeat else "none"
+        launch_age = int(now - self._lines_monitor_last_launch_at) \
+            if self._lines_monitor_last_launch_at else "none"
+        _monitor_debug_log(
+            f"check: window_alive={alive} heartbeat_age={hb_age} "
+            f"last_launch_age={launch_age} "
+            f"session_age={int(now - self._session_started_at)} "
+            f"branch={branch}")
+        if branch == "fast-path relaunch":
             print("[yomuse-home] lines monitor window is gone; "
                   "relaunching")
             self.launch_lines_monitor(force=True)
             return
-        heartbeat = getattr(self.hub, "lines_heartbeat_at", None) or 0.0
-        chat = self.cfg.get("lines_chat") or {}
-        if getattr(self.hub, "lines_heartbeat_chat_id", None) \
-                != (chat.get("chat_id") or None):
-            heartbeat = 0.0  # beats from some other chat do not count
-        if core.lines_monitor_should_reopen(
-                self.cfg, heartbeat,
-                self._lines_monitor_last_launch_at,
-                self._session_started_at):
+        if branch == "backstop relaunch":
             print("[yomuse-home] lines monitor silent this cycle; "
                   "relaunching before the next post")
             self.launch_lines_monitor(force=True)
@@ -6309,6 +6398,7 @@ def _minimize_new_window(before, title_hint="", on_found=None,
 
     deadline = time.time() + 15
     fallback = None
+    fallback_title = ""
     while time.time() < deadline:
         excluded = exclude() if exclude else set()
         for cand, title, cls in _win32_windows():
@@ -6323,23 +6413,33 @@ def _minimize_new_window(before, title_hint="", on_found=None,
                 settle(cand)
                 if on_found:
                     on_found(cand)
+                _monitor_debug_log(
+                    f"monitor watcher: found hwnd={cand} "
+                    f"title={title!r} (title match)")
                 return
             if core.window_title_is_transient(title):
                 continue  # still loading; not a fallback candidate
-            fallback = fallback or cand
+            if fallback is None:
+                fallback, fallback_title = cand, title
         if fallback is not None and exclude \
                 and fallback in exclude():
             fallback = None  # turned out to be the chat window
+            fallback_title = ""
         if fallback is not None and time.time() > deadline - 9:
             place(fallback)
             user32.ShowWindow(fallback, 7)  # SW_SHOWMINNOACTIVE
             settle(fallback)
             if on_found:
                 on_found(fallback)
+            _monitor_debug_log(
+                f"monitor watcher: found hwnd={fallback} "
+                f"title={fallback_title!r} (fallback)")
             return
         time.sleep(0.5)
     print("[yomuse-home] lines monitor window not found; "
           "minimize skipped")
+    _monitor_debug_log(
+        "monitor watcher: not found within 15s; minimize skipped")
 
 
 def _win32_windows():
@@ -6544,6 +6644,10 @@ def main(argv=None):
     print(f"[yomuse-home] config: {CONFIG_PATH} "
           f"(exists={CONFIG_PATH.exists()}, "
           f"first_run_done={cfg.get('first_run_done')})")
+    _monitor_debug_log(
+        f"app start: version={APP_VERSION} "
+        f"monitor_enabled={bool(cfg.get('lines_monitor_enabled', False))} "
+        f"chat_id={(cfg.get('lines_chat') or {}).get('chat_id') or 'none'}")
     store = core.LinesStore(extra_enabled=cfg.get("extra_enabled", False),
                             max_lines=core.lines_cap(cfg),
                             allowed_emotions=core.enabled_emotions(cfg))
@@ -6557,6 +6661,9 @@ def main(argv=None):
 
     def _import_lines(raw, source_hash=None):
         report = store.import_lines(raw, "merge", source_hash)
+        _monitor_debug_log(
+            f"lines received: count={len(raw)} "
+            f"added={report.get('added', 0)}")
         store.save()
         cfg["lines_last_received_at"] = time.time()
         core.save_json(CONFIG_PATH, cfg)
