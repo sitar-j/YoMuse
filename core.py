@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import random
+import re
 import sys
 import time
 import uuid
@@ -656,6 +657,31 @@ def minimize_target_windows(windows, root_pid, child_pids=()):
             seen.add(hwnd)
             targets.append(hwnd)
     return targets
+
+
+_HOST_TITLE_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}([/:?#]|$)")
+
+
+def window_title_is_transient(title):
+    """True while a browser window's title is still its address.
+
+    A freshly opened Chromium app window shows the URL (or the
+    bare host) as its title until the page sets its own; only then
+    does the title become the page/chat title the window watchers
+    match on. A URL title is doubly treacherous for the chat
+    watcher: the host ("muse.ai") contains "muse", so a still-
+    loading one-liner monitor window passes the chat title
+    heuristic, yet the URL never contains the monitor chat's
+    title, so the monitor cannot be avoided by title until its
+    title settles. Watchers therefore never match or classify a
+    transient title — they keep waiting for the settled one (the
+    title is re-read on every scan, so nothing is lost)."""
+    if not title:
+        return False
+    if "://" in title:
+        return True
+    return bool(_HOST_TITLE_RE.match(title))
 
 
 # One-liner library/posting settings shared by every settings

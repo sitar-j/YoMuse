@@ -4848,7 +4848,12 @@ class AvatarWindow(QMainWindow):
             threading.Thread(
                 target=_minimize_new_window,
                 args=(before, chat.get("title") or ""),
-                kwargs={"on_found": self.bridge.lines_monitor_hwnd.emit},
+                kwargs={
+                    "on_found": self.bridge.lines_monitor_hwnd.emit,
+                    "exclude": lambda: (
+                        {self._chat_hwnd}
+                        if getattr(self, "_chat_hwnd", None) else set()),
+                },
                 daemon=True).start()
 
     def _check_lines_monitor(self):
@@ -5125,7 +5130,8 @@ def _minimize_app_window(pid, name=""):
     print(f"[yomuse-home] {label} window not found; minimize skipped")
 
 
-def _minimize_new_window(before, title_hint="", on_found=None):
+def _minimize_new_window(before, title_hint="", on_found=None,
+                         exclude=None):
     """Minimize the browser window that appeared after the `before`
     handle snapshot (Windows only; run in a thread).
 
@@ -5135,7 +5141,16 @@ def _minimize_new_window(before, title_hint="", on_found=None):
     browser window is taken after a grace period. Best effort:
     gives up quietly after about 15 seconds. The minimized window's
     handle is reported through on_found (if given) so the app can
-    track the monitor window separately from the chat window."""
+    track the monitor window separately from the chat window.
+
+    `exclude` is an optional callable returning window handles to
+    never mistake for the monitor window (the main chat window,
+    once its handle is known); it is consulted on every scan. A
+    window whose title is still its URL (see
+    core.window_title_is_transient) never becomes the grace-period
+    fallback either: while the main chat window is still loading
+    it would otherwise be seized here, minimized, and reported as
+    the monitor window."""
     import ctypes
     from ctypes import wintypes
     user32 = ctypes.windll.user32
@@ -5155,8 +5170,10 @@ def _minimize_new_window(before, title_hint="", on_found=None):
     deadline = time.time() + 15
     fallback = None
     while time.time() < deadline:
+        excluded = exclude() if exclude else set()
         for cand, title, cls in _win32_windows():
-            if cand in before or not cls.startswith("Chrome_WidgetWin"):
+            if cand in before or cand in excluded \
+                    or not cls.startswith("Chrome_WidgetWin"):
                 continue
             if not big_enough(cand):
                 continue  # permission bubbles and other small fry
@@ -5165,7 +5182,12 @@ def _minimize_new_window(before, title_hint="", on_found=None):
                 if on_found:
                     on_found(cand)
                 return
+            if core.window_title_is_transient(title):
+                continue  # still loading; not a fallback candidate
             fallback = fallback or cand
+        if fallback is not None and exclude \
+                and fallback in exclude():
+            fallback = None  # turned out to be the chat window
         if fallback is not None and time.time() > deadline - 9:
             user32.ShowWindow(fallback, 7)  # SW_SHOWMINNOACTIVE
             if on_found:
@@ -5224,7 +5246,12 @@ def _watch_chat_window(before, geo, bridge, exclude=None,
     A new window whose title contains `avoid_title` (the monitor
     chat's title) is likewise deprioritised to a last-resort
     fallback, so the back-to-back monitor launch cannot win the
-    title heuristic race before its handle is known.
+    title heuristic race before its handle is known. A window
+    whose title is still its URL (see
+    core.window_title_is_transient) is never matched or avoided
+    either: the URL passes the title heuristic but cannot contain
+    `avoid_title`, so the still-loading monitor window would
+    otherwise be captured here.
     """
     import ctypes
     from ctypes import wintypes
@@ -5256,6 +5283,15 @@ def _watch_chat_window(before, geo, bridge, exclude=None,
             rect = rect_of(cand)
             if not rect or rect[2] < 300 or rect[3] < 300:
                 continue  # permission bubbles and other small fry
+            if core.window_title_is_transient(title):
+                # Still loading: the title is the URL, which passes
+                # the "muse" heuristic yet can never contain
+                # avoid_title — matching now could capture the
+                # monitor window before its real title settles.
+                # Last-resort fallback only; the title is re-read
+                # on the next scan.
+                fallback = fallback or cand
+                continue
             if avoid_title and avoid_title in title:
                 avoided = avoided or cand  # likely the monitor window
                 continue

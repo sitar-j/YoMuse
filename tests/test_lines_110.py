@@ -484,5 +484,39 @@ class MinimizeTargetWindowsTests(unittest.TestCase):
             [11])
 
 
+class TransientWindowTitleTests(unittest.TestCase):
+    """A still-loading app window's title is its URL: it passes the
+    chat watcher's "muse" heuristic but can never contain the
+    monitor chat's title, so both watchers must treat it as
+    undecided until the real title settles."""
+
+    def test_full_url_is_transient(self):
+        self.assertTrue(core.window_title_is_transient(
+            "https://muse.ai/chat/41e58b3b"))
+        self.assertTrue(core.window_title_is_transient(
+            "http://example.com/page"))
+
+    def test_bare_host_is_transient(self):
+        self.assertTrue(core.window_title_is_transient("muse.ai"))
+        self.assertTrue(core.window_title_is_transient(
+            "muse.ai/chat/41e58b3b"))
+        self.assertTrue(core.window_title_is_transient(
+            "www.example.co.jp?x=1"))
+
+    def test_settled_titles_are_not_transient(self):
+        for title in ("Muse",
+                      "YoMuse Homeの定期投稿設定",
+                      "lucy とのチャット",
+                      "チャット",
+                      "My chat - Muse",
+                      "example.com - Muse"):  # host + suffix text
+            self.assertFalse(core.window_title_is_transient(title),
+                             title)
+
+    def test_empty_and_missing_are_not_transient(self):
+        self.assertFalse(core.window_title_is_transient(""))
+        self.assertFalse(core.window_title_is_transient(None))
+
+
 if __name__ == "__main__":
     unittest.main()
