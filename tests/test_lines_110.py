@@ -240,6 +240,39 @@ class LinesMonitorLaunchTests(unittest.TestCase):
         self.assertFalse(core.lines_monitor_should_launch(
             _monitor_cfg(), "https://muse.ai/chat/cid-1"))
 
+    def test_same_url_dead_window_relaunches(self):
+        # #29: the launched window was closed; its tracked handle
+        # proves it, so the same URL launches again.
+        self.assertTrue(core.lines_monitor_should_launch(
+            _monitor_cfg(), "https://muse.ai/chat/cid-1",
+            window_alive=False))
+
+    def test_same_url_live_window_stays(self):
+        self.assertFalse(core.lines_monitor_should_launch(
+            _monitor_cfg(), "https://muse.ai/chat/cid-1",
+            window_alive=True))
+
+    def test_same_url_unknown_window_stays(self):
+        # Handle never captured (or platform cannot tell): keep
+        # the conservative no-duplicate behaviour.
+        self.assertFalse(core.lines_monitor_should_launch(
+            _monitor_cfg(), "https://muse.ai/chat/cid-1",
+            window_alive=None))
+
+    def test_new_registration_launches_despite_live_window(self):
+        self.assertTrue(core.lines_monitor_should_launch(
+            _monitor_cfg(), "https://muse.ai/chat/other",
+            window_alive=True))
+
+    def test_dead_window_never_launches_when_disabled(self):
+        self.assertFalse(core.lines_monitor_should_launch(
+            _monitor_cfg(enabled=False),
+            "https://muse.ai/chat/cid-1", window_alive=False))
+
+    def test_dead_window_never_launches_when_unregistered(self):
+        self.assertFalse(core.lines_monitor_should_launch(
+            _monitor_cfg(url=None), None, window_alive=False))
+
     def test_new_registration_launches(self):
         self.assertTrue(core.lines_monitor_should_launch(
             _monitor_cfg(), "https://muse.ai/chat/other"))
@@ -320,6 +353,54 @@ class LinesMonitorReopenTests(unittest.TestCase):
     def test_unregistered_never_reopens(self):
         self.assertFalse(self.reopen(
             _monitor_cfg(url=None, lines_last_received_at=self.A)))
+
+
+class LinesMonitorDeadWindowReopenTests(unittest.TestCase):
+    """Fast path (#29): a tracked handle that provably no longer
+    exists means the window was closed — relaunch promptly, without
+    the anchor decision or the startup grace, but never in a flap
+    loop (one relaunch per cooldown) and never on a guess (handle
+    alive or unknown stays with the heartbeat backstop)."""
+
+    NOW = 500_000.0
+    COOLDOWN = core.MONITOR_DEAD_RELAUNCH_COOLDOWN_SEC
+
+    def dead(self, cfg, alive=False, launch=0.0, now=None):
+        return core.lines_monitor_should_reopen_dead_window(
+            cfg, alive, launch, now=self.NOW if now is None else now)
+
+    def test_dead_window_relaunches(self):
+        self.assertTrue(self.dead(_monitor_cfg()))
+
+    def test_dead_window_within_cooldown_waits(self):
+        self.assertFalse(self.dead(
+            _monitor_cfg(), launch=self.NOW - 30))
+
+    def test_dead_window_at_cooldown_boundary_relaunches(self):
+        self.assertTrue(self.dead(
+            _monitor_cfg(), launch=self.NOW - self.COOLDOWN))
+
+    def test_just_launched_never_relaunches(self):
+        self.assertFalse(self.dead(_monitor_cfg(), launch=self.NOW))
+
+    def test_live_window_stays(self):
+        self.assertFalse(self.dead(_monitor_cfg(), alive=True))
+
+    def test_unknown_window_stays(self):
+        self.assertFalse(self.dead(_monitor_cfg(), alive=None))
+
+    def test_disabled_never_relaunches(self):
+        self.assertFalse(self.dead(_monitor_cfg(enabled=False)))
+
+    def test_unregistered_never_relaunches(self):
+        self.assertFalse(self.dead(_monitor_cfg(url=None)))
+
+    def test_registered_without_url_never_relaunches(self):
+        self.assertFalse(self.dead(_monitor_cfg(url="")))
+
+    def test_missing_config(self):
+        self.assertFalse(self.dead(None))
+        self.assertFalse(self.dead({}))
 
 
 class LinesMonitorAnchorTests(unittest.TestCase):

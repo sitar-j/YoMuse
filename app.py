@@ -5732,6 +5732,21 @@ class AvatarWindow(QMainWindow):
         self._monitor_defer_timer.stop()
         self._do_launch_lines_monitor(force)
 
+    def _lines_monitor_window_alive(self):
+        """Whether the tracked monitor window still exists: True /
+        False on Windows (ctypes IsWindow on _lines_monitor_hwnd),
+        None when no handle was ever captured or the platform
+        cannot tell. A handle that reports dead is cleared, so the
+        tracked state never claims a window that is gone (#29)."""
+        hwnd = getattr(self, "_lines_monitor_hwnd", None)
+        if not hwnd or sys.platform != "win32":
+            return None
+        import ctypes
+        if ctypes.windll.user32.IsWindow(hwnd):
+            return True
+        self._lines_monitor_hwnd = None
+        return False
+
     def launch_lines_monitor(self, force=False):
         """Open the registered one-liner chat as a minimized app
         window (ひとこと監視モニター), so new posts keep arriving
@@ -5739,9 +5754,12 @@ class AvatarWindow(QMainWindow):
         itself, the same way as the main chat window (--app): the
         extension cannot create a true app window, nor keep one
         minimized on Windows. Explicit triggers launch at most once
-        per registered URL per app session; the periodic check may
-        force a relaunch when the page's heartbeat has gone stale
-        (its window was closed). Turning the setting off only stops
+        per registered URL per app session — except when the
+        launched window's tracked handle proves it was closed, in
+        which case the same URL launches again (#29); the periodic
+        check may force a relaunch when the window is provably gone
+        or the page's heartbeat has gone stale (its window was
+        closed). Turning the setting off only stops
         future launches; it does not close a window already open.
         On app exit, though, the monitor window this app launched
         is closed together with the chat window while the monitor
@@ -5753,7 +5771,8 @@ class AvatarWindow(QMainWindow):
                     or not url:
                 return
         elif not core.lines_monitor_should_launch(
-                self.cfg, self._lines_monitor_url):
+                self.cfg, self._lines_monitor_url,
+                self._lines_monitor_window_alive()):
             return
         # Startup identity gate: while the chat window launched
         # just before this one has not been captured yet, defer.
@@ -5788,6 +5807,7 @@ class AvatarWindow(QMainWindow):
             import webbrowser
             webbrowser.open(url)
             self._lines_monitor_url = url
+            self._lines_monitor_hwnd = None  # no handle is tracked
             self._lines_monitor_last_launch_at = time.time()
             return
         before = _win32_window_handles() \
@@ -5806,6 +5826,9 @@ class AvatarWindow(QMainWindow):
             print(f"[yomuse-home] lines monitor launch failed: {e}")
             return
         self._lines_monitor_url = url
+        # The previous window's handle belongs to a launch that is
+        # being replaced; the minimizer below reports the new one.
+        self._lines_monitor_hwnd = None
         self._lines_monitor_last_launch_at = time.time()
         if sys.platform == "win32":
             # Chromium may restore the window after launch; find
@@ -5874,13 +5897,25 @@ class AvatarWindow(QMainWindow):
             core.save_json(CONFIG_PATH, self.cfg)
 
     def _check_lines_monitor(self):
-        """Reopen the monitor window when its page sent no
-        heartbeat during the current posting cycle (the window was
-        closed), per core.lines_monitor_should_reopen's once-per-
-        cycle decision shortly before the next post is due. The
-        page itself is live — new posts appear on their own,
-        nothing reloads it — so this is only about existence."""
+        """Reopen the monitor window when it is gone. Fast path
+        (#29): the tracked window handle provably no longer exists
+        (the window was closed), so relaunch at once under
+        core.lines_monitor_should_reopen_dead_window's anti-flap
+        cooldown instead of waiting for the cycle decision.
+        Backstop: when no handle was ever captured, reopen per
+        core.lines_monitor_should_reopen's once-per-cycle decision
+        shortly before the next post is due, based on the page's
+        heartbeat. The page itself is live — new posts appear on
+        their own, nothing reloads it — so this is only about
+        existence."""
         self._capture_monitor_geometry()
+        if core.lines_monitor_should_reopen_dead_window(
+                self.cfg, self._lines_monitor_window_alive(),
+                self._lines_monitor_last_launch_at):
+            print("[yomuse-home] lines monitor window is gone; "
+                  "relaunching")
+            self.launch_lines_monitor(force=True)
+            return
         heartbeat = getattr(self.hub, "lines_heartbeat_at", None) or 0.0
         chat = self.cfg.get("lines_chat") or {}
         if getattr(self.hub, "lines_heartbeat_chat_id", None) \

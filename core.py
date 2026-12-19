@@ -1138,19 +1138,33 @@ def lines_sync_payload(cfg):
             "heartbeat_sec": lines_posting_interval_sec(cfg)}
 
 
-def lines_monitor_should_launch(cfg, launched_url=None):
+def lines_monitor_should_launch(cfg, launched_url=None,
+                                window_alive=None):
     """Whether an explicit trigger (app startup, the monitor being
     switched on, a registration change) should open the
-    ひとこと監視モニター window: only while the monitor is enabled,
-    a lines chat with a URL is registered, and that URL has not been
-    launched yet this app session. Turning the monitor off never
-    launches, and re-registering a different chat launches the new
-    one."""
+    ひとこと監視モニター window: only while the monitor is enabled
+    and a lines chat with a URL is registered, and either that URL
+    has not been launched yet this app session, or the window it was
+    launched into is provably gone (#29). Turning the monitor off
+    never launches, and re-registering a different chat launches the
+    new one.
+
+    `window_alive` is the liveness of the tracked window handle:
+    True (still exists), False (provably closed), or None (handle
+    never captured, or the platform cannot tell). The dead case is
+    the exception to the once-per-session rule — a monitor window
+    the user closed must not stay dead until the app restarts just
+    because its URL matches the launched one. None keeps the
+    conservative no-duplicate behaviour."""
     if not cfg or not cfg.get("lines_monitor_enabled", False):
         return False
     chat = cfg.get("lines_chat") or {}
     url = chat.get("url") or ""
-    return bool(url) and url != launched_url
+    if not url:
+        return False
+    if url != launched_url:
+        return True
+    return window_alive is False
 
 
 # The monitor only has to guarantee its window is open before the
@@ -1220,6 +1234,43 @@ def lines_monitor_should_reopen(cfg, last_heartbeat_at=0.0,
     # next one lands before the post is due.
     if (last_heartbeat_at or 0) >= anchor - lead:
         return False
+    return True
+
+
+# A tracked window handle that provably no longer exists is a fact,
+# not a schedule question: the periodic check may relaunch at once
+# instead of waiting for the cycle decision above — but never in a
+# flap loop if the browser keeps dying on launch.
+MONITOR_DEAD_RELAUNCH_COOLDOWN_SEC = 120
+
+
+def lines_monitor_should_reopen_dead_window(cfg, window_alive=None,
+                                            last_launch_at=0.0,
+                                            now=None):
+    """Fast path for the periodic check (#29): the tracked monitor
+    window handle is provably dead (`window_alive` is False — the
+    window was closed), so relaunch promptly rather than waiting
+    for the anchor/heartbeat decision in
+    lines_monitor_should_reopen, whose startup grace alone can
+    postpone recovery by a full posting interval after every app
+    restart. The heartbeat logic stays as the backstop for the
+    unknown case: window_alive True or None (handle never captured,
+    or the platform cannot tell) never fires here. Anti-flap: at
+    most one such relaunch per MONITOR_DEAD_RELAUNCH_COOLDOWN_SEC,
+    and never when a launch just happened (its window may still be
+    on its way up, handle not yet captured)."""
+    if now is None:
+        now = time.time()
+    if window_alive is not False:
+        return False
+    if not cfg or not cfg.get("lines_monitor_enabled", False):
+        return False
+    chat = cfg.get("lines_chat") or {}
+    if not (chat.get("url") or ""):
+        return False
+    if now - (last_launch_at or 0) \
+            < MONITOR_DEAD_RELAUNCH_COOLDOWN_SEC:
+        return False  # launched moments ago / just relaunched
     return True
 
 
