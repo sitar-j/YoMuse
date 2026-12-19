@@ -630,6 +630,34 @@ def exit_window_close_set(chat_hwnd=None, monitor_hwnd=None,
     return targets
 
 
+def minimize_target_windows(windows, root_pid, child_pids=()):
+    """Which enumerated windows the companion-app minimize watcher
+    may minimize.
+
+    `windows` is an iterable of (hwnd, pid) pairs for visible
+    top-level windows. A window is a target when its owning process
+    is the launched process (`root_pid`) or one of its known
+    descendants (`child_pids`): some apps ignore the STARTUPINFO
+    show-window hint, and launcher stubs hand off to a child process
+    that owns the real window. Identification is by process id
+    only, never by title, so YoMuse's own windows and the
+    chat/monitor browser windows are never targets. Returns the
+    target hwnds in enumeration order, de-duplicated. A falsy
+    root_pid matches nothing."""
+    wanted = {root_pid} | set(child_pids or ())
+    wanted.discard(None)
+    wanted.discard(0)
+    if not wanted:
+        return []
+    targets = []
+    seen = set()
+    for hwnd, pid in windows:
+        if pid in wanted and hwnd not in seen:
+            seen.add(hwnd)
+            targets.append(hwnd)
+    return targets
+
+
 # One-liner library/posting settings shared by every settings
 # profile.  Profiles capture the remaining settings, including the
 # one-liner mode and display interval (line_interval_sec).

@@ -430,5 +430,59 @@ class ExitWindowCloseSetTests(unittest.TestCase):
             [("monitor", self.MONITOR)])
 
 
+class MinimizeTargetWindowsTests(unittest.TestCase):
+    """core.minimize_target_windows: the post-launch minimize
+    watcher for companion apps (同時起動) targets only windows
+    owned by the launched process or its descendants — AivisSpeech
+    ignores the STARTUPINFO hint, so its window is found by pid,
+    never by title."""
+
+    ROOT = 500
+    CHILD = 501
+    OTHER = 900
+
+    def test_root_process_window_is_a_target(self):
+        windows = [(11, self.ROOT), (12, self.OTHER)]
+        self.assertEqual(
+            core.minimize_target_windows(windows, self.ROOT), [11])
+
+    def test_descendant_window_is_a_target(self):
+        # Launcher stub handed off: the real window belongs to a
+        # child process of the one that was launched.
+        windows = [(11, self.CHILD), (12, self.OTHER)]
+        self.assertEqual(
+            core.minimize_target_windows(
+                windows, self.ROOT, child_pids={self.CHILD}),
+            [11])
+
+    def test_unrelated_windows_are_never_targets(self):
+        # YoMuse's own window and the chat/monitor browser windows
+        # belong to unrelated processes and must not be minimized.
+        windows = [(11, self.OTHER), (12, self.OTHER + 1)]
+        self.assertEqual(
+            core.minimize_target_windows(
+                windows, self.ROOT, child_pids={self.CHILD}),
+            [])
+
+    def test_enumeration_order_and_dedup(self):
+        windows = [(11, self.CHILD), (12, self.ROOT), (11, self.CHILD)]
+        self.assertEqual(
+            core.minimize_target_windows(
+                windows, self.ROOT, child_pids=[self.CHILD]),
+            [11, 12])
+
+    def test_falsy_root_matches_nothing(self):
+        windows = [(11, 0), (12, None)]
+        self.assertEqual(core.minimize_target_windows(windows, 0), [])
+        self.assertEqual(core.minimize_target_windows(windows, None), [])
+
+    def test_no_windows_no_targets(self):
+        self.assertEqual(core.minimize_target_windows([], self.ROOT), [])
+        self.assertEqual(
+            core.minimize_target_windows(
+                [(11, self.ROOT)], self.ROOT, child_pids=None),
+            [11])
+
+
 if __name__ == "__main__":
     unittest.main()

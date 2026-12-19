@@ -4724,6 +4724,16 @@ class AvatarWindow(QMainWindow):
             self.launched.append((app, proc))
         except Exception as e:
             print(f"[yomuse-home] failed to launch {app.get('name')}: {e}")
+            return
+        if app.get("minimized", True) and sys.platform == "win32":
+            # The STARTUPINFO hint above is only a hint: some apps
+            # (AivisSpeech) ignore it and present their window
+            # anyway. Watch for the launched process's window and
+            # minimize it once it appears.
+            threading.Thread(
+                target=_minimize_app_window,
+                args=(proc.pid, app.get("name") or ""),
+                daemon=True).start()
 
     def restart_chat(self):
         """Close the chat window this app opened and open a fresh one
@@ -4985,6 +4995,134 @@ def _resolve_browser(chat):
         if Path(expanded).exists():
             return expanded
     return ""
+
+
+def _win32_window_pids():
+    """Visible top-level windows as (hwnd, pid) pairs."""
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def _cb(hwnd, _lparam):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        if user32.GetWindowTextLengthW(hwnd) <= 0:
+            return True
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        found.append((hwnd, pid.value))
+        return True
+
+    user32.EnumWindows(_cb, 0)
+    return found
+
+
+def _win32_descendant_pids(root_pid):
+    """All descendant process ids of root_pid (Windows only).
+
+    Uses a Toolhelp process snapshot. The parent ids it records are
+    those from process creation, so children of a short-lived
+    launcher are still found after the launcher itself has exited
+    (its children keep reporting the original parent id)."""
+    if sys.platform != "win32" or not root_pid:
+        return set()
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD),
+                    ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t),
+                    ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", wintypes.LONG),
+                    ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", wintypes.WCHAR * 260)]
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    snap = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
+    if not snap or snap == ctypes.c_void_p(-1).value:
+        return set()
+    parents = {}
+    entry = PROCESSENTRY32W()
+    entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+    try:
+        if kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+            while True:
+                parents[entry.th32ProcessID] = entry.th32ParentProcessID
+                if not kernel32.Process32NextW(snap,
+                                               ctypes.byref(entry)):
+                    break
+    finally:
+        kernel32.CloseHandle(snap)
+    found = set()
+    frontier = {root_pid}
+    while frontier:
+        nxt = {pid for pid, ppid in parents.items()
+               if ppid in frontier and pid != root_pid
+               and pid not in found}
+        found |= nxt
+        frontier = nxt
+    return found
+
+
+def _minimize_app_window(pid, name=""):
+    """Minimize a just-launched companion app's window (Windows
+    only; run in a thread).
+
+    The STARTUPINFO hint in _launch_one is only a hint: some apps
+    (AivisSpeech) ignore it and present their window anyway. Watch
+    for a window owned by the launched process — or by a descendant
+    it handed off to, as launcher stubs do — and minimize the
+    largest such window once with SW_SHOWMINNOACTIVE (no focus
+    steal). Identification is by process id (see
+    core.minimize_target_windows), never by title, so YoMuse's own
+    windows and the chat/monitor browser windows are never touched.
+    Best effort: gives up quietly after about 15 seconds, and stops
+    at the first successful minimize — a window the user restores
+    afterwards is left alone."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    try:
+        # Per-monitor DPI aware: coordinates are physical pixels.
+        user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        pass
+
+    def area(hwnd):
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return 0
+        return (rect.right - rect.left) * (rect.bottom - rect.top)
+
+    def big_enough(hwnd):
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return False
+        return (rect.right - rect.left) >= 300 \
+            and (rect.bottom - rect.top) >= 300
+
+    label = name or f"pid {pid}"
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        children = _win32_descendant_pids(pid)
+        candidates = [hwnd for hwnd in core.minimize_target_windows(
+            _win32_window_pids(), pid, children) if big_enough(hwnd)]
+        if candidates:
+            hwnd = max(candidates, key=area)
+            user32.ShowWindow(hwnd, 7)  # SW_SHOWMINNOACTIVE
+            print(f"[yomuse-home] minimized {label} window")
+            return
+        time.sleep(0.5)
+    print(f"[yomuse-home] {label} window not found; minimize skipped")
 
 
 def _minimize_new_window(before, title_hint="", on_found=None):
