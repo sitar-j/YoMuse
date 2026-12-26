@@ -414,6 +414,52 @@ def effective_font(cfg, target, default_family=""):
     }
 
 
+# ------------------------------------------------------- date format
+# Date display format (1.11): the field order and the month style
+# are selectable; before 1.11 the date was hard-coded year-first
+# numeric.  The numeric form keeps the long-standing look (dots,
+# zero padding, e.g. 2026.12.26); the English-month form uses the
+# customary spacing for its order (Dec 26, 2026 / 26 Dec 2026 /
+# 2026 Dec 26), which is what makes the month name worth having —
+# it removes the numeric MDY/DMY ambiguity entirely.
+DATE_ORDERS = ("ymd", "mdy", "dmy")
+DATE_MONTH_STYLES = ("num", "name")
+MONTH_NAMES_SHORT = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def date_format_setting(cfg):
+    """The validated {order, month} date-format setting."""
+    stored = (cfg or {}).get("appearance", {}).get("date_format", {})
+    if not isinstance(stored, dict):
+        stored = {}
+    return {
+        "order": stored.get("order")
+        if stored.get("order") in DATE_ORDERS else "ymd",
+        "month": stored.get("month")
+        if stored.get("month") in DATE_MONTH_STYLES else "num",
+    }
+
+
+def format_date(cfg, tm):
+    """Format a time.struct_time as the gadget's date text
+    (without the weekday, which the caller appends)."""
+    setting = date_format_setting(cfg)
+    year, month, day = tm.tm_year, tm.tm_mon, tm.tm_mday
+    if setting["month"] == "name":
+        name = MONTH_NAMES_SHORT[month - 1]
+        if setting["order"] == "mdy":
+            return f"{name} {day}, {year}"
+        if setting["order"] == "dmy":
+            return f"{day} {name} {year}"
+        return f"{year} {name} {day}"
+    if setting["order"] == "mdy":
+        return f"{month:02d}.{day:02d}.{year}"
+    if setting["order"] == "dmy":
+        return f"{day:02d}.{month:02d}.{year}"
+    return f"{year}.{month:02d}.{day:02d}"
+
+
 # ------------------------------------------------- custom font picker
 # The app's own font picker (QFontDialog failed two rounds in a row
 # on the target machine: confirmed picks never reached the settings,
@@ -688,6 +734,7 @@ DEFAULT_CONFIG = {
                   "weather": "medium", "message": "medium",
                   "emotion_buttons": "medium"},
         "fonts": {},               # target -> custom font entry (FONT_TARGETS)
+        "date_format": {"order": "ymd", "month": "num"},  # 1.11
     },
     "close_to_tray": True,
     "autostart_os": False,
@@ -719,6 +766,8 @@ DEFAULT_CONFIG = {
     "lines_interval_value": 7,
     "lines_interval_unit": "days",   # hours | days
     "lines_count": 10,               # lines per recurring post, 3..10
+    "lines_post_time_enabled": False,  # fixed daily posting time (1.11)
+    "lines_post_time": "09:00",        # "HH:MM", used when enabled
     "lines_mode": "public",          # private | public | mix
     "lines_max": 200,                # cap on unlocked one-liners
     "active_profile": None,          # profile the settings last matched
@@ -866,6 +915,7 @@ def load_config(path=None):
     for key in DEFAULT_CONFIG["appearance"]["sizes"]:
         if sizes.get(key) not in SIZE_SCALES:
             sizes[key] = "medium"
+    appearance["date_format"] = date_format_setting(cfg)
     raw_fonts = appearance.get("fonts")
     fonts = {}
     if isinstance(raw_fonts, dict):
@@ -1113,6 +1163,26 @@ def lines_schedule(cfg):
         count = 10
     return {"value": value, "unit": unit,
             "count": max(3, min(10, count))}
+
+
+def lines_post_time(cfg):
+    """The fixed daily posting time as "HH:MM", or None (1.11).
+
+    時刻指定 replaces the interval in the posting prompts: the
+    posting side is asked to post every day at this time.  Returns
+    None when the option is off or the stored value is not a valid
+    HH:MM, so a broken value falls back to interval behaviour
+    instead of baking nonsense into a prompt."""
+    cfg = cfg or {}
+    if not cfg.get("lines_post_time_enabled"):
+        return None
+    value = cfg.get("lines_post_time")
+    if isinstance(value, str):
+        match = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)",
+                             value.strip())
+        if match:
+            return f"{match.group(1)}:{match.group(2)}"
+    return None
 
 
 def lines_mode(cfg):
@@ -2223,9 +2293,12 @@ def definition_prompt(cfg):
     schedule = lines_schedule(cfg)
     language = _prompt_language(cfg)
     interval = _interval_text(schedule, language)
+    post_time = lines_post_time(cfg)
     count = schedule["count"]
     emotions = _emotion_id_list(cfg)
     if language != "ja":
+        every = (f"every day at {post_time}" if post_time
+                 else f"every {interval}")
         return f"""This chat is for YoMuse Home (an avatar display app).
 Please regularly create and post one-line messages for the avatar "{cfg['avatar_name']}".
 
@@ -2233,7 +2306,7 @@ Important: post the one-liners directly as chat text in this chat. Do not create
 
 What to do:
 1. First, post one test message now.
-2. After that, post in the same format as a recurring task every {interval}.
+2. After that, post in the same format as a recurring task {every}.
 
 Post format (the post itself must contain only this; a JSON code block is fine):
 Line 1: [[YOMUSE-HOME-LINES v1]]
@@ -2248,6 +2321,8 @@ Rules:
 {_mode_rule(cfg, language)}
 - Check the recent posts in this chat and avoid repeating them; do not duplicate a line within the same post.
 - Any confirmation that the recurring task was registered may be sent as a separate message; only the posts themselves must follow the format above."""
+    span = (f"毎日{post_time}に" if post_time
+            else f"{interval}ごとに")
     return f"""これは YoMuse Home（アバター表示アプリ）連携用のチャットです。
 アバター「{cfg['avatar_name']}」のひとことメッセージを定期的に作って投稿してください。
 
@@ -2255,7 +2330,7 @@ Rules:
 
 ■ やってほしいこと
 1. まず今すぐ、動作確認用のテスト投稿を1回してください。
-2. その後は{interval}ごとに定期タスクとして、同じ形式で投稿してください。
+2. その後は{span}定期タスクとして、同じ形式で投稿してください。
 
 ■ 投稿形式（投稿本文はこれだけにしてください。JSONはコードブロックでかまいません）
 1行目: [[YOMUSE-HOME-LINES v1]]
@@ -2276,17 +2351,22 @@ def change_prompt(cfg):
     schedule = lines_schedule(cfg)
     language = _prompt_language(cfg)
     interval = _interval_text(schedule, language)
+    post_time = lines_post_time(cfg)
     count = schedule["count"]
     emotions = _emotion_id_list(cfg)
     if language != "ja":
+        every = (f"every day at {post_time}" if post_time
+                 else f"every {interval}")
         return f"""Please change the recurring YoMuse Home posts.
-Frequency: every {interval} / Count: {count} lines each time / Mode: {lines_mode(cfg)}
+Frequency: {every} / Count: {count} lines each time / Mode: {lines_mode(cfg)}
 Keep the same post format and rules (JSON lines with text / emotion / category / conditions / scope, posted directly as chat text).
 - emotion must be one of: {emotions}
 {_mode_rule(cfg, language)}
 After changing it, post one test message."""
+    span = (f"毎日{post_time}" if post_time
+            else f"{interval}ごと")
     return f"""YoMuse Home 連携の定期投稿を変更してください。
-頻度: {interval}ごと / 件数: 1回に{count}件 / モード: {lines_mode(cfg)}
+頻度: {span} / 件数: 1回に{count}件 / モード: {lines_mode(cfg)}
 投稿形式とルールは今まで通りです（text / emotion / category / conditions / scope のJSONを、チャットへ直接投稿）。
 - emotion は次のいずれか: {emotions}
 {_mode_rule(cfg, language)}
@@ -2441,6 +2521,7 @@ def prompt_snapshot(cfg):
     return {"lines_interval_value": schedule["value"],
             "lines_interval_unit": schedule["unit"],
             "lines_count": schedule["count"],
+            "lines_post_time": lines_post_time(cfg),
             "lines_mode": lines_mode(cfg),
             "avatar_name": cfg.get("avatar_name"),
             "extra_enabled": bool(cfg.get("extra_enabled")),
@@ -2548,6 +2629,25 @@ def pick_state_image(paths, current):
         return paths[0]
     choices = [p for p in paths if p != current] or list(paths)
     return random.choice(choices)
+
+
+# Speaking-slot still switching (1.11): an animated image re-picks
+# at its loop wrap, but a still has no loop, so before 1.11 a still
+# picked in the speaking slot stayed until speaking ended.  A still
+# now re-picks on a timer whose interval is drawn at random from
+# this range each time a still is shown — no user setting (J:
+# fine-grained settings are worse than a sensible randomised
+# range).  The range is grounded in a typical read-aloud turn
+# (roughly 30 s to 2 min): an average of ~15 s gives one to a few
+# switches per turn without feeling like a slideshow.
+SPEAKING_STILL_SWITCH_MIN_S = 10.0
+SPEAKING_STILL_SWITCH_MAX_S = 20.0
+
+
+def speaking_still_delay_s():
+    """Seconds until the speaking slot's still image re-picks."""
+    return random.uniform(SPEAKING_STILL_SWITCH_MIN_S,
+                          SPEAKING_STILL_SWITCH_MAX_S)
 
 
 def image_path_is_animated(path):
