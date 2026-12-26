@@ -258,28 +258,29 @@ def app_stylesheet(cfg):
         QPushButton:checked {{ background:{c['hover']}; border-color:{c['accent2']};
                               color:{c['accent2']}; }}
         QPushButton:disabled {{ color:{c['muted']}; }}
-        QLineEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
+        QLineEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTimeEdit {{
             background:{c['surface']}; color:{c['text']};
             border:1px solid {c['border']};
             border-radius:6px; padding:4px 8px; }}
-        QSpinBox, QDoubleSpinBox {{ padding-right:24px; }}
-        QSpinBox::up-button, QDoubleSpinBox::up-button {{
+        QSpinBox, QDoubleSpinBox, QTimeEdit {{ padding-right:24px; }}
+        QSpinBox::up-button, QDoubleSpinBox::up-button, QTimeEdit::up-button {{
             subcontrol-origin:border; subcontrol-position:top right;
             width:20px; background:{c['surface2']};
             border-left:1px solid {c['border']};
             border-bottom:1px solid {c['border']};
             border-top-right-radius:6px; }}
-        QSpinBox::down-button, QDoubleSpinBox::down-button {{
+        QSpinBox::down-button, QDoubleSpinBox::down-button, QTimeEdit::down-button {{
             subcontrol-origin:border; subcontrol-position:bottom right;
             width:20px; background:{c['surface2']};
             border-left:1px solid {c['border']};
             border-bottom-right-radius:6px; }}
         QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
-        QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
+        QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover,
+        QTimeEdit::up-button:hover, QTimeEdit::down-button:hover {{
             background:{c['hover']}; }}
-        QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+        QSpinBox::up-arrow, QDoubleSpinBox::up-arrow, QTimeEdit::up-arrow {{
             image:url("{arrow_up}"); width:10px; height:7px; }}
-        QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+        QSpinBox::down-arrow, QDoubleSpinBox::down-arrow, QTimeEdit::down-arrow {{
             image:url("{arrow_down}"); width:10px; height:7px; }}
         QCheckBox, QRadioButton {{ background:transparent; color:{c['text']};
                                    spacing:8px; padding:3px 2px; }}
