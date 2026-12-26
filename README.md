@@ -56,6 +56,7 @@
 ### Known Issues（既知の問題）
 
 - One-liner auto-sync is best-effort and not guaranteed（ひとこと自動連携は100%を保証しません）
+- The Settings dialog may take a few seconds to open the first time after the app starts (subsequent opens are fast)（設定ダイアログは、アプリ起動後の初回のみ表示まで数秒かかる場合があります。2回目以降は速く開きます）
 - The emotion dictionary (`dictionary.default.json`) currently Japanese only. If you would like to help, please translate it into your language and share it via an Issue!（感情辞書 dictionary.default.json 現在日本語のみです。自国語への翻訳投稿をIssueで歓迎します）
 
 ### License（ライセンス）

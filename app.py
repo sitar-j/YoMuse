@@ -23,7 +23,7 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-from PySide6.QtCore import (QLibraryInfo, QLocale, Qt, QStandardPaths,
+from PySide6.QtCore import (QLibraryInfo, QLocale, QTime, Qt, QStandardPaths,
                             QTimer, QTranslator, Signal, QObject, QLockFile)
 from PySide6.QtGui import (QAction, QColor, QFont, QFontDatabase,
                            QIcon, QLinearGradient, QPainter, QPixmap,
@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
     QInputDialog, QLabel, QLayout,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
     QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox,
-    QStackedWidget,
+    QStackedWidget, QTimeEdit,
     QSystemTrayIcon, QTableWidget,
     QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
@@ -53,7 +53,7 @@ HERE = (Path(sys.executable).resolve().parent
 CONFIG_PATH = HERE / "config.json"
 APP_NAME = "YoMuse"
 GADGET_NAME = "YoMuse Home"
-APP_VERSION = "1.10"
+APP_VERSION = "1.11"
 
 # Four layouts only: monitor orientation does not matter, the window
 # shape does. 2 columns (face right/left) or 2 rows (face top/bottom).
@@ -2330,6 +2330,30 @@ class SettingsDialog(QDialog):
                            ("settings_buttons", tr("設定ボタン"))]:
             check = show_check(key)
             fonts_layout.addWidget(QLabel(label), row_idx, 0)
+            if key == "date":
+                # Date format (1.11): field order + month style,
+                # on the date row itself so label and values stay
+                # paired.  Stored under appearance.date_format.
+                stored_df = core.date_format_setting(self.cfg)
+                self.date_order_combo = QComboBox()
+                for data, text in [("ymd", tr("年・月・日")),
+                                   ("mdy", tr("月・日・年")),
+                                   ("dmy", tr("日・月・年"))]:
+                    self.date_order_combo.addItem(text, data)
+                idx = self.date_order_combo.findData(stored_df["order"])
+                self.date_order_combo.setCurrentIndex(max(0, idx))
+                self.date_order_combo.setToolTip(
+                    tr("日付の並び順"))
+                fonts_layout.addWidget(self.date_order_combo, row_idx, 1)
+                self.date_month_combo = QComboBox()
+                for data, text in [("num", tr("月は数字")),
+                                   ("name", tr("月は英語名（Dec）"))]:
+                    self.date_month_combo.addItem(text, data)
+                idx = self.date_month_combo.findData(stored_df["month"])
+                self.date_month_combo.setCurrentIndex(max(0, idx))
+                self.date_month_combo.setToolTip(
+                    tr("月の表記"))
+                fonts_layout.addWidget(self.date_month_combo, row_idx, 2)
             fonts_layout.addWidget(check, row_idx, 6)
             row_idx += 1
         # Slack lands in the trailing column, after the 表示
@@ -3239,6 +3263,25 @@ class SettingsDialog(QDialog):
         self.lines_count.setRange(3, 10)
         self.lines_count.setValue(schedule["count"])
         post_row.addWidget(self.lines_count)
+        post_row.addSpacing(18)
+        # Fixed posting time (1.11): when checked, the prompts ask
+        # for a daily post at this time instead of the interval.
+        # The time field is editable only while checked.
+        self.lines_time_enabled = QCheckBox(tr("時刻指定"))
+        self.lines_time_enabled.setChecked(
+            bool(self.cfg.get("lines_post_time_enabled", False)))
+        post_row.addWidget(self.lines_time_enabled)
+        self.lines_time_edit = QTimeEdit()
+        self.lines_time_edit.setDisplayFormat("HH:mm")
+        stored_time = QTime.fromString(
+            str(self.cfg.get("lines_post_time", "09:00")), "HH:mm")
+        self.lines_time_edit.setTime(
+            stored_time if stored_time.isValid() else QTime(9, 0))
+        self.lines_time_edit.setEnabled(
+            self.lines_time_enabled.isChecked())
+        self.lines_time_enabled.toggled.connect(
+            self.lines_time_edit.setEnabled)
+        post_row.addWidget(self.lines_time_edit)
         post_row.addStretch(1)
         post_layout.addLayout(post_row)
         layout.addWidget(post_group)
@@ -3426,6 +3469,10 @@ class SettingsDialog(QDialog):
         self.cfg["lines_interval_unit"] = \
             self.lines_interval_unit.currentData()
         self.cfg["lines_count"] = self.lines_count.value()
+        self.cfg["lines_post_time_enabled"] = \
+            self.lines_time_enabled.isChecked()
+        self.cfg["lines_post_time"] = \
+            self.lines_time_edit.time().toString("HH:mm")
         self.cfg["lines_mode"] = self.lines_mode.currentData()
         self.cfg["lines_max"] = self.lines_max.value()
 
@@ -3504,6 +3551,14 @@ class SettingsDialog(QDialog):
             "fonts": {key: dict(entry)
                       for key, entry in self.appearance_fonts.items()
                       if entry},
+            "date_format": {
+                "order": (self.date_order_combo.currentData()
+                          if hasattr(self, "date_order_combo")
+                          else core.date_format_setting(self.cfg)["order"]),
+                "month": (self.date_month_combo.currentData()
+                          if hasattr(self, "date_month_combo")
+                          else core.date_format_setting(self.cfg)["month"]),
+            },
         }
         self._apply_autostart_setting()
 
@@ -4568,6 +4623,14 @@ class AvatarWindow(QMainWindow):
         self.line_timer = QTimer(self)
         self.line_timer.timeout.connect(self.next_line)
         self.line_timer.start(self._line_interval_ms())
+        # Speaking-slot still switching (1.11): a still has no
+        # animation loop to drive the re-pick, so a one-shot timer
+        # drawn at random (core.speaking_still_delay_s) stands in
+        # for the loop wrap while a still is on screen.
+        self._speaking_still_timer = QTimer(self)
+        self._speaking_still_timer.setSingleShot(True)
+        self._speaking_still_timer.timeout.connect(
+            self._on_speaking_still_timer)
         self._update_info = None
         bridge.update_available.connect(self._on_update_available)
         QTimer.singleShot(10000, self._check_update)
@@ -5197,6 +5260,7 @@ class AvatarWindow(QMainWindow):
                 self.face_canvas.set_image(self._face_path,
                                            instant=instant,
                                            slot_fade=slot_fade)
+            self._sync_speaking_still_timer()
             return
         icon = app_icon_path(self.cfg)
         if icon:
@@ -5237,6 +5301,37 @@ class AvatarWindow(QMainWindow):
             self.face_canvas.set_image(
                 nxt, instant=(mode == "instant"),
                 slot_fade=(mode == "fade"))
+        self._sync_speaking_still_timer()
+
+    def _sync_speaking_still_timer(self):
+        """Run the still-switch timer exactly while the speaking
+        slot shows a still image (1.11).
+
+        An animated image re-picks at its loop wrap via
+        _on_face_cycle; a still has no loop, so this timer stands
+        in.  The interval is drawn fresh on every call, so each
+        still gets its own random 10–20 s.  Any other state — not
+        speaking, another slot, an animation playing, or a single
+        registered image — stops the timer."""
+        timer = getattr(self, "_speaking_still_timer", None)
+        if timer is None:
+            return
+        active = (
+            self.state == "speaking"
+            and getattr(self, "_face_emotion", None) == "speaking"
+            and hasattr(self, "face_canvas")
+            and getattr(self.face_canvas, "_movie", None) is None
+            and len(core.emotion_image_paths(self.cfg, "speaking")) > 1)
+        if active:
+            timer.start(int(core.speaking_still_delay_s() * 1000))
+        else:
+            timer.stop()
+
+    def _on_speaking_still_timer(self):
+        """The still's drawn interval elapsed: re-pick exactly as
+        a loop wrap would.  _on_face_cycle re-arms (or stops) the
+        timer for whatever image comes next."""
+        self._on_face_cycle()
 
     def _animate(self):
         """Speaking bob / wave bars / frame hue; Ken Burns motion is
@@ -5409,8 +5504,12 @@ class AvatarWindow(QMainWindow):
 
     def next_line(self, allow_dynamic=True):
         self._line_count = getattr(self, "_line_count", 0) + 1
-        # Mix a live weather line in every fourth message.
-        if (allow_dynamic and self._line_count % 4 == 0
+        # Mix a live weather line in every tenth message (1.11:
+        # was every fourth — at the 30 s display interval the same
+        # 30-minute weather data repeated about every 2 minutes,
+        # which read as insistent; a tenth keeps each facet to one
+        # or two showings per data refresh).
+        if (allow_dynamic and self._line_count % 10 == 0
                 and getattr(self, "weather_data", None)):
             place = self.cfg.get("weather", {}).get("place_name", "")
             if i18n.current_language() == "ja":
@@ -5582,7 +5681,7 @@ class AvatarWindow(QMainWindow):
               f'{now.tm_sec:02d}</span>')
         locale = QLocale(i18n.current_language())
         self.date_label.setText(
-            time.strftime("%Y.%m.%d", now)
+            core.format_date(self.cfg, now)
             + "  " + locale.dayName(now.tm_wday + 1, QLocale.LongFormat))
         if (self.chat_emotion_until
                 and time.time() >= self.chat_emotion_until
