@@ -52,7 +52,7 @@
 - How to write a word: a plain word matches as a substring. Separate with the fullwidth ＆ to require all parts (AND), or with ｜ to accept any one of them (OR); OR groups bind first. Insert the operators from the buttons in the dialog — halfwidth & and | are treated as part of the word（単語の書き方: そのまま書けば部分一致。全角の ＆ で区切ると全部含まれるときだけ反応（AND）、｜ で区切るとどれか1つで反応（OR）します。OR の候補が先にまとまります。演算子はダイアログの下のボタンから挿入してください。半角の & や | は単語の一部として扱います）
 - `$avatar` expands to the avatar's name and `$user` to your name (registered in the same dialog), so dictionaries can be shared as-is via export/import（`$avatar` はアバター名、`$user` はあなたの名前（同じダイアログで登録）に展開されます。名前は変数のまま書き出されるので、エクスポート／インポートで辞書をそのまま共有できます）
 - Example: `$avatar ＆ かわいい｜可愛い` reacts with the "shy" emotion when the avatar is told she is cute（例: `$avatar ＆ かわいい｜可愛い` は、アバターが可愛いと言われたときに「照れ」で反応します）
-- When AND and OR are combined, OR takes priority — the reverse of the usual AND-first convention — because each entry is resolved row by row, with its OR group settled first（andとorの並列表記時は、orが行単位で成立する関係上、論理式標準のand優先ではなく、orが優先になるような仕様となっています）
+- When AND and OR are combined, OR takes priority — the reverse of the usual AND-first convention — because the OR alternatives within a single entry are grouped first（andとorを併記した場合は、1つの登録の中でorの候補が先にまとまるため、論理式の標準（and優先）とは逆に、orが優先される仕様です）
 - The best hints for customizing your dictionary are the hours you have spent with your Muse. Build a dictionary with its own character, in consultation with your Muse（辞書のカスタマイズはあなたがMuseと過ごした時間が手掛かりです。Museに相談しながら個性的な辞書を作り上げてみてください）
 
 ### Tips（ヒント）
