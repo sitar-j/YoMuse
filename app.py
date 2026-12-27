@@ -1172,11 +1172,11 @@ class TriggerWordsDialog(QDialog):
         filter_row.addWidget(QLabel(tr("絞り込み")))
         self.filter_combo = QComboBox()
         self.filter_combo.addItem(tr("すべて"), None)
-        for emotion in core.ALL_EMOTIONS:
+        for emotion in core.DICTIONARY_EMOTIONS:
             self.filter_combo.addItem(emotion_label(emotion), emotion)
-        if emotion_filter in core.ALL_EMOTIONS:
-            self.filter_combo.setCurrentIndex(
-                core.ALL_EMOTIONS.index(emotion_filter) + 1)
+        idx = self.filter_combo.findData(emotion_filter)
+        if idx >= 0:
+            self.filter_combo.setCurrentIndex(idx)
         self.filter_combo.currentIndexChanged.connect(
             lambda _i: self._rebuild())
         filter_row.addWidget(self.filter_combo)
@@ -1313,12 +1313,12 @@ class TriggerWordsDialog(QDialog):
         add_row.addWidget(user_btn)
         add_row.addWidget(self.word_edit, 1)
         self.add_emotion_combo = QComboBox()
-        for emotion in core.ALL_EMOTIONS:
+        for emotion in core.DICTIONARY_EMOTIONS:
             self.add_emotion_combo.addItem(
                 emotion_label(emotion), emotion)
-        if emotion_filter in core.ALL_EMOTIONS:
-            self.add_emotion_combo.setCurrentIndex(
-                core.ALL_EMOTIONS.index(emotion_filter))
+        idx = self.add_emotion_combo.findData(emotion_filter)
+        if idx >= 0:
+            self.add_emotion_combo.setCurrentIndex(idx)
         self.add_emotion_combo.setToolTip(tr("感情を選択"))
         add_row.addWidget(self.add_emotion_combo)
         self.add_weight_combo = QComboBox()
@@ -1437,11 +1437,19 @@ class TriggerWordsDialog(QDialog):
             word_item.setToolTip(tr("ダブルクリックで編集できます"))
             self.table.setItem(i, 0, word_item)
             emotion_combo = QComboBox()
-            for e in core.ALL_EMOTIONS:
+            for e in core.DICTIONARY_EMOTIONS:
                 emotion_combo.addItem(emotion_label(e), e)
-            if emotion in core.ALL_EMOTIONS:
-                emotion_combo.setCurrentIndex(
-                    core.ALL_EMOTIONS.index(emotion))
+            if emotion not in core.DICTIONARY_EMOTIONS:
+                # A legacy row pointing at an emotion the
+                # dictionary no longer offers (e.g. neutral,
+                # registered before report #24): keep it
+                # listed so the row stays visible and can be
+                # deleted or disabled.
+                emotion_combo.addItem(emotion_label(emotion),
+                                      emotion)
+            idx = emotion_combo.findData(emotion)
+            if idx >= 0:
+                emotion_combo.setCurrentIndex(idx)
             emotion_combo.setEnabled(kind != "無効")
             emotion_combo.setToolTip(tr("感情を選択"))
             emotion_combo.currentIndexChanged.connect(
@@ -4113,12 +4121,15 @@ class SettingsDialog(QDialog):
             core.state_image_form(self.cfg, slot))))
         self.img_form.blockSignals(False)
         # Trigger words belong to the emotion itself, not to the
-        # normal/speaking variant; state slots have none.
+        # normal/speaking variant; state slots have none, and
+        # neither does neutral — it is the no-hit default, not
+        # a dictionary target (report #24).
         is_state_slot = slot in core.STATE_IMAGE_STATES
-        self.dict_caption_label.setVisible(not is_state_slot)
-        self.dict_words_label.setVisible(not is_state_slot)
-        self.dict_open_btn.setVisible(not is_state_slot)
-        if not is_state_slot:
+        has_dict = not is_state_slot and slot != "neutral"
+        self.dict_caption_label.setVisible(has_dict)
+        self.dict_words_label.setVisible(has_dict)
+        self.dict_open_btn.setVisible(has_dict)
+        if has_dict:
             words = (core.effective_dictionary()["emotions"]
                      .get(slot) or {})
             self.dict_words_label.setText(
@@ -4161,7 +4172,7 @@ class SettingsDialog(QDialog):
 
     def _open_trigger_words(self):
         slot = self._image_slot
-        emotion = slot if slot in core.ALL_EMOTIONS else None
+        emotion = slot if slot in core.DICTIONARY_EMOTIONS else None
         TriggerWordsDialog(
             self, emotion_filter=emotion,
             match_settings=self.cfg.setdefault(

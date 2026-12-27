@@ -479,3 +479,15 @@ class GadgetHiddenEmotionsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DictionaryEmotionsTest(unittest.TestCase):
+    """Report #24: neutral is the no-hit default, never a
+    dictionary target."""
+
+    def test_neutral_excluded(self):
+        self.assertNotIn("neutral", core.DICTIONARY_EMOTIONS)
+        self.assertEqual(len(core.DICTIONARY_EMOTIONS),
+                         len(core.ALL_EMOTIONS) - 1)
+        for e in ("joy", "ecstasy", "crying"):
+            self.assertIn(e, core.DICTIONARY_EMOTIONS)

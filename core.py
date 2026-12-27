@@ -28,6 +28,10 @@ EXTRA_EMOTIONS = ["shy", "surprise", "love", "sleepy", "focused",
                   "worried", "amae", "jealous", "bored", "determined",
                   "relieved", "happy", "crying"]
 ALL_EMOTIONS = EMOTIONS + EXTRA_EMOTIONS
+# Emotions a trigger word can point at.  "neutral" is the
+# no-hit default rather than a detection target, so the
+# dictionary never registers words for it (report #24).
+DICTIONARY_EMOTIONS = [e for e in ALL_EMOTIONS if e != "neutral"]
 
 
 def enabled_emotions(cfg):
