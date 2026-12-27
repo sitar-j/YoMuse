@@ -46,6 +46,13 @@
 - A folder (or zip extracted) containing `avatar-pack.json` and emotion images can be imported in bulk from Settings → Emotions & Images（`avatar-pack.json` と感情画像を含むフォルダを、設定→感情と画像からまとめて取り込めます）。Sample template: [examples/avatar-pack](examples/avatar-pack)（サンプルはこちら）
 - Format: `{"emotion_images": {"neutral": ["neutral.png"], "joy": ["joy.png"]}}` — keys are emotion names, values are image file names relative to the json（キーは感情名、値はjsonからの相対パス）
 
+#### Trigger words（トリガー単語）
+
+- You can register your own trigger words for each emotion from the gadget's "Trigger words" list (or Settings → Emotions & Images). Registered words live in a per-user layer: they can also move or disable words from the built-in dictionary, without editing the shipped file（感情ごとのトリガー単語は、ガジェットの「トリガー単語一覧」（または設定→感情と画像）から登録できます。登録はユーザー別の層に保存され、同梱辞書の単語の移動や無効化も、配布ファイルを編集せずに行えます）
+- How to write a word: a plain word matches as a substring. Separate with the fullwidth ＆ to require all parts (AND), or with ｜ to accept any one of them (OR); OR groups bind first. Insert the operators from the buttons in the dialog — halfwidth & and | are treated as part of the word（単語の書き方: そのまま書けば部分一致。全角の ＆ で区切ると全部含まれるときだけ反応（AND）、｜ で区切るとどれか1つで反応（OR）します。OR の候補が先にまとまります。演算子はダイアログの下のボタンから挿入してください。半角の & や | は単語の一部として扱います）
+- `$avatar` expands to the avatar's name and `$user` to your name (registered in the same dialog), so dictionaries can be shared as-is via export/import（`$avatar` はアバター名、`$user` はあなたの名前（同じダイアログで登録）に展開されます。名前は変数のまま書き出されるので、エクスポート／インポートで辞書をそのまま共有できます）
+- Example: `$avatar ＆ かわいい｜可愛い` reacts with the "shy" emotion when the avatar is told she is cute（例: `$avatar ＆ かわいい｜可愛い` は、アバターが可愛いと言われたときに「照れ」で反応します）
+
 ### Tips（ヒント）
 
 - Put your avatar images in `image/<emotion>/` folders, or register them in Settings（アバター画像は `image/<感情>/` フォルダへ置くか、設定画面で登録してください）

@@ -33,6 +33,8 @@ class StateHub:
         self.extension_seen_at = None
         self.extension_version = None
         self.settings_provider = None   # callable() -> dict
+        self.names_provider = None      # callable() -> {"avatar": str}
+        self.match_provider = None      # callable() -> match options
         self.settings_listener = None   # callable(dict) -> dict
         self.updated = time.time()
         self.listeners = []          # callable(snapshot)
@@ -132,10 +134,21 @@ def make_handler(hub, dictionary_path=None):
             if self.path == "/state":
                 self._send(200, hub.snapshot())
             elif self.path == "/dictionary":
-                data = core.load_json(dictionary_path or HERE / "dictionary.json",
-                                      None)
-                if data is None:
-                    data = core.load_json(HERE / "dictionary.default.json", {})
+                # Base dictionary + the user's own registrations and
+                # disables (1.12), merged per request so edits apply
+                # without a restart.  The macro names ride along so
+                # the extension can expand $avatar / $user itself.
+                data = core.effective_dictionary(dictionary_path)
+                user_dict = core.load_user_dictionary()
+                names = hub.names_provider() if hub.names_provider \
+                    else {}
+                data["macros"] = {
+                    "avatar": names.get("avatar", ""),
+                    "user": user_dict.get("user_name", ""),
+                }
+                data["settings"] = hub.match_provider() \
+                    if hub.match_provider else {}
+                data["overrides"] = user_dict.get("overrides", {})
                 self._send(200, data)
             elif self.path == "/extension-settings":
                 data = hub.settings_provider() if hub.settings_provider else {}

@@ -877,6 +877,7 @@ function speakWebSpeech(item, voice, mySession) {
     u.onend = advance;
     u.onerror = advance;
     speechSynthesis.speak(u);
+    analyzeBlockEmotion(item);
   } catch (e) {
     console.warn('[YoMuse]', e);
     advance();
@@ -921,6 +922,7 @@ async function playNext() {
     };
     currentAudio.onended = advance;
     currentAudio.onerror = advance;
+    analyzeBlockEmotion(item);
     await currentAudio.play();
   } catch (e) {
     if (contextDead) { stopAll(); return; } // orphaned copy: go quiet
@@ -1108,6 +1110,9 @@ function avatarStateNow() {
 // Emotion analysis runs here in the browser; only the label and
 // intensity are sent to the app. Dictionary comes from the app.
 let emotionDictionary = null;
+let emotionMacros = {};
+let emotionMatchSettings = {};
+let emotionMatchOverrides = {};
 let currentEmotion = null; // {emotion, intensity, at}
 async function fetchEmotionDictionary() {
   try {
@@ -1115,38 +1120,177 @@ async function fetchEmotionDictionary() {
     if (!res.ok) return;
     const data = await res.json();
     emotionDictionary = data.emotions || data;
+    emotionMacros = data.macros || {};
+    emotionMatchSettings = data.settings || {};
+    emotionMatchOverrides = data.overrides || {};
   } catch (e) { /* app not running */ }
 }
 const EMOTION_NEGATIONS = ['ない', 'ません', 'じゃない', 'ではない', 'なく', 'ぬ'];
-function analyzeBubbleEmotion(bubble) {
-  if (!emotionDictionary) { fetchEmotionDictionary(); return; }
-  const text = cleanText(bubble);
-  if (!text) return;
+// Trigger-word expressions mirror core.score_emotions exactly:
+// plain words match as substrings; fullwidth ＆ joins AND terms,
+// fullwidth ｜ joins OR alternatives (both inserted from the
+// dialog's buttons; halfwidth & and | stay literal), and
+// $avatar / $user expand to the names the app serves.  Match
+// options (case sensitivity, exact vs substring, kana folding)
+// come from the app's global settings with per-word overrides.
+const MATCH_DEFAULTS = { case_sensitive: true, exact: false, kana_fold: false };
+function effectiveMatchOptions(word) {
+  const opts = { ...MATCH_DEFAULTS };
+  for (const key of Object.keys(opts)) {
+    if (key in emotionMatchSettings) {
+      opts[key] = !!emotionMatchSettings[key];
+    }
+  }
+  const own = emotionMatchOverrides[word];
+  if (own) {
+    for (const key of Object.keys(opts)) {
+      if (key in own) opts[key] = !!own[key];
+    }
+  }
+  return opts;
+}
+function foldKana(s) {
+  return s.replace(/[ァ-ヶ]/g,
+    (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+}
+const BOUNDARY_CHARS = new Set(
+  '、。・，,.．!！?？:：;；/／\\()（）[]［］{}｛｝<>＜＞'
+  + '"\'“”‘’«»~〜…‥-―ー＝=+*&%#@');
+function boundedFind(text, needle) {
+  const hits = [];
+  let start = 0;
+  for (;;) {
+    const idx = text.indexOf(needle, start);
+    if (idx === -1) return hits;
+    const end = idx + needle.length;
+    const beforeOk = idx === 0 || /\s/.test(text[idx - 1])
+      || BOUNDARY_CHARS.has(text[idx - 1]);
+    const afterOk = end === text.length || /\s/.test(text[end])
+      || BOUNDARY_CHARS.has(text[end]);
+    if (beforeOk && afterOk) hits.push(idx);
+    start = idx + 1;
+  }
+}
+function findHits(text, needle, exact) {
+  if (exact) return boundedFind(text, needle);
+  const hits = [];
+  let start = 0;
+  for (;;) {
+    const idx = text.indexOf(needle, start);
+    if (idx === -1) return hits;
+    hits.push(idx);
+    start = idx + needle.length;
+  }
+}
+function matchVariant(text, opts, cache) {
+  const key = opts.case_sensitive + '/' + opts.kana_fold;
+  if (!(key in cache)) {
+    let variant = text;
+    if (opts.kana_fold) variant = foldKana(variant);
+    if (!opts.case_sensitive) variant = variant.toLowerCase();
+    cache[key] = variant;
+  }
+  return cache[key];
+}
+function matchNeedle(raw, opts) {
+  let needle = raw;
+  if (opts.kana_fold) needle = foldKana(needle);
+  if (!opts.case_sensitive) needle = needle.toLowerCase();
+  return needle;
+}
+function expandTriggerMacros(word) {
+  if (!word.includes('$')) return word;
+  const avatar = emotionMacros.avatar || '';
+  const user = emotionMacros.user || '';
+  return word.split('$avatar').join(avatar)
+    .split('$avater').join(avatar)
+    .split('$user').join(user);
+}
+function triggerTerms(word) {
+  // Raw split (macros expand per alternative later): a raw-empty
+  // term is dropped, a term that expands to nothing never matches.
+  const parts = word.split(/＆/);
+  if (parts.length === 1 && !/｜/.test(word)) return null;
+  return parts.map((part) => part.split(/｜/)
+    .map((a) => a.trim()).filter((a) => a))
+    .filter((alternatives) => alternatives.length);
+}
+function scoreTextEmotion(text) {
+  if (!text) return null;
   let best = null, bestScore = 0;
+  const variants = {};
   for (const [emotion, words] of Object.entries(emotionDictionary)) {
     let total = 0;
     const entries = Array.isArray(words)
       ? words.map((w) => [w, 1]) : Object.entries(words);
     for (const [word, weight] of entries) {
-      let idx = text.indexOf(word);
-      while (idx !== -1) {
-        const tail = text.slice(idx + word.length, idx + word.length + 8);
+      const opts = effectiveMatchOptions(word);
+      const variant = matchVariant(text, opts, variants);
+      const terms = triggerTerms(word);
+      if (!terms) {
+        const needle = matchNeedle(expandTriggerMacros(word), opts);
+        if (!needle) continue;
+        for (const idx of findHits(variant, needle, opts.exact)) {
+          const tail = variant.slice(idx + needle.length,
+            idx + needle.length + 8);
+          total += EMOTION_NEGATIONS.some((n) => tail.includes(n))
+            ? -weight : weight;
+        }
+        continue;
+      }
+      let lastEnd = -1;
+      for (const alternatives of terms) {
+        let hitEnd = null;
+        for (const alternative of alternatives) {
+          const needle = matchNeedle(
+            expandTriggerMacros(alternative), opts);
+          if (!needle) continue;
+          const hits = findHits(variant, needle, opts.exact);
+          if (hits.length) { hitEnd = hits[0] + needle.length; break; }
+        }
+        if (hitEnd === null) { lastEnd = -1; break; }
+        lastEnd = Math.max(lastEnd, hitEnd);
+      }
+      if (lastEnd >= 0) {
+        const tail = variant.slice(lastEnd, lastEnd + 8);
         total += EMOTION_NEGATIONS.some((n) => tail.includes(n))
           ? -weight : weight;
-        idx = text.indexOf(word, idx + word.length);
       }
     }
     if (total > bestScore) { bestScore = total; best = emotion; }
   }
-  if (best) {
-    currentEmotion = {
-      emotion: best,
-      intensity: Math.min(1, bestScore / 3),
-      at: Date.now(),
-    };
-    lastAvatarSent = 0; // force next push to carry the emotion
-    pushAvatarState();
-  }
+  if (!best) return null;
+  return { emotion: best, intensity: Math.min(1, bestScore / 3) };
+}
+
+function applyDetectedEmotion(hit) {
+  currentEmotion = {
+    emotion: hit.emotion,
+    intensity: hit.intensity,
+    at: Date.now(),
+  };
+  lastAvatarSent = 0; // force next push to carry the emotion
+  pushAvatarState();
+}
+
+function analyzeBubbleEmotion(bubble) {
+  if (!emotionDictionary) { fetchEmotionDictionary(); return; }
+  const hit = scoreTextEmotion(cleanText(bubble));
+  if (hit) applyDetectedEmotion(hit);
+}
+
+// Per-block detection (1.12): while a reply is read aloud, each
+// block is scored as its playback starts, so the face follows the
+// context inside one message instead of staying on one emotion
+// for the whole bubble. Blocks without a hit leave the current
+// emotion alone, which keeps short neutral blocks from flickering
+// the face. The whole-bubble analysis above still runs at
+// completion (it also covers replies that are never read aloud).
+function analyzeBlockEmotion(item) {
+  if (!item || item.side !== 'agent') return;
+  if (!emotionDictionary) return;
+  const hit = scoreTextEmotion(item.text || '');
+  if (hit) applyDetectedEmotion(hit);
 }
 fetchEmotionDictionary();
 every(fetchEmotionDictionary, 300000);

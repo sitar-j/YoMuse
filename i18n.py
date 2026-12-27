@@ -855,6 +855,8 @@ TRANSLATIONS.setdefault('en', {}).update({
 
 # Speaking state image, lines chat registration and monitor (1.10).
 TRANSLATIONS.setdefault('en', {}).update({
+    'かつ': 'and',
+    'または': 'or',
     '会話中': 'In conversation',
     '会話中画像は任意です。登録すると、読み上げ中だけその画像を表示します。'
     '表示方法は自動が既定で、静止画にはエフェクト、アニメーション'
