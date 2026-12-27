@@ -3612,11 +3612,13 @@ class SettingsDialog(QDialog):
         self.extra.setChecked(self.cfg.get("extra_enabled", False))
         self.extra.toggled.connect(self._toggle_extra)
         layout.addWidget(self.extra)
-        layout.addWidget(QLabel(
+        help_label = QLabel(
             tr("感情ごとの画像。チップを選ぶと、下でその画像を編集できます。"
-            "image\\感情名\\ フォルダに置くか、「編集」から追加できます"
-            "（未登録なら通常で代用）。感情ごとに会話用も登録でき、"
-            "読み上げ中はその感情の会話用が優先されます。")))
+               "image\\感情名\\ フォルダに置くか、「編集」から追加できます"
+               "（未登録なら通常で代用）。感情ごとに会話用も登録でき、"
+               "読み上げ中はその感情の会話用が優先されます。"))
+        help_label.setWordWrap(True)
+        layout.addWidget(help_label)
         # Slot chips: every slot (standard face, state slots, then
         # emotions incl. Extra when enabled), several per row.
         self._image_slot = "neutral"
@@ -5798,6 +5800,9 @@ class AvatarWindow(QMainWindow):
             for label, fn, tip in [
                     (tr("ひとこと編集"), self.open_lines_editor,
                      tr("ひとことの追加・編集・ロック")),
+                    (tr("トリガー単語一覧"),
+                     lambda _=False: self.open_trigger_words(),
+                     tr("感情のトリガー単語の登録・編集")),
                     (tr("チャット再起動"), self.restart_chat,
                      tr("チャット窓を開き直します。最後に開いていたチャットから再開します")),
                     (tr("設定"), self.open_settings, tr("設定画面を開きます"))]:

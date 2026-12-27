@@ -3078,12 +3078,16 @@ def resolve_speaking_slot(cfg, emotion):
 
 def image_slot_list(cfg):
     """Ordered image slots for the settings image tab: the standard
-    face, the state slots (thinking/speaking), then every emotion in
-    scope (Extra included only when enabled)."""
+    face, thinking, then every emotion in scope (Extra included
+    only when enabled), and the common speaking slot last — since
+    1.12 it is the shared fallback for every emotion's speaking
+    variant, a global position rather than one slot among the
+    emotions."""
     emotions = EMOTIONS + (EXTRA_EMOTIONS if (cfg or {}).get(
         "extra_enabled") else [])
-    return (["neutral"] + list(STATE_IMAGE_STATES)
-            + [e for e in emotions if e != "neutral"])
+    return (["neutral", "thinking"]
+            + [e for e in emotions if e != "neutral"]
+            + ["speaking"])
 
 
 STATE_IMAGE_FORMS = ("auto", "still", "animation")

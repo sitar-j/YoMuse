@@ -315,12 +315,13 @@ class ImageSlotListTests(unittest.TestCase):
     def test_without_extra(self):
         self.assertEqual(
             core.image_slot_list({}),
-            ["neutral", "thinking", "speaking",
-             "joy", "anger", "sadness", "smile"])
+            ["neutral", "thinking",
+             "joy", "anger", "sadness", "smile", "speaking"])
 
     def test_with_extra(self):
         slots = core.image_slot_list({"extra_enabled": True})
-        self.assertEqual(slots[:3], ["neutral", "thinking", "speaking"])
+        self.assertEqual(slots[:2], ["neutral", "thinking"])
+        self.assertEqual(slots[-1], "speaking")
         self.assertEqual(len(slots), 1 + 2 + len(core.EMOTIONS) - 1
                          + len(core.EXTRA_EMOTIONS))
         self.assertIn("amae", slots)
