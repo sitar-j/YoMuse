@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import random
+import re
 import signal
 import socket
 import subprocess
@@ -21,6 +22,7 @@ import threading
 import time
 import urllib.request
 import webbrowser
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import (QLibraryInfo, QLocale, QTime, Qt, QStandardPaths,
@@ -53,7 +55,7 @@ HERE = (Path(sys.executable).resolve().parent
 CONFIG_PATH = HERE / "config.json"
 APP_NAME = "YoMuse"
 GADGET_NAME = "YoMuse Home"
-APP_VERSION = "1.11"
+APP_VERSION = "1.12"
 
 # Four layouts only: monitor orientation does not matter, the window
 # shape does. 2 columns (face right/left) or 2 rows (face top/bottom).
@@ -77,7 +79,13 @@ def image_slot_label(slot):
     if slot == "speaking":
         # The speaking state-image slot is presented as 会話中 (the
         # status line's 喋ってる is a different label for the state).
-        return tr("会話中")
+        # Since 1.12 it is the COMMON speaking set: an emotion's own
+        # speaking variant wins when registered, this slot is the
+        # fallback for every emotion without one.
+        return tr("会話中（共通）")
+    if core.is_speaking_variant_key(slot):
+        return tr("{label}（会話用）",
+                  label=emotion_label(core.slot_base_emotion(slot)))
     if slot in core.STATE_IMAGE_STATES:
         return i18n.state_label(slot)
     return emotion_label(slot)
@@ -976,6 +984,704 @@ class PromptDialog(QDialog):
         close_btn.clicked.connect(self.accept)
         row.addWidget(copy_btn); row.addWidget(close_btn)
         layout.addLayout(row)
+
+
+class TriggerWordOverrideDialog(QDialog):
+    """Per-word match-option overrides (1.12): the same three
+    toggles as the dictionary dialog's global row, seeded with the
+    word's effective values.  Saving stores explicit overrides;
+    グローバルに戻す clears them."""
+
+    def __init__(self, word, values, parent=None):
+        super().__init__(parent)
+        self.reset_requested = False
+        self.setWindowTitle(tr("個別設定"))
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(tr(
+            "「{word}」だけ、全体の判定設定を上書きします。").format(
+                word=word)))
+        self.checks = {}
+        for key, label, tip in TriggerWordsDialog.MATCH_OPTIONS_UI:
+            check = QCheckBox(tr(label))
+            check.setToolTip(tr(tip))
+            check.setChecked(bool(values.get(key, False)))
+            self.checks[key] = check
+            layout.addWidget(check)
+        row = QHBoxLayout()
+        save_btn = QPushButton(tr("保存"))
+        save_btn.clicked.connect(self.accept)
+        row.addWidget(save_btn)
+        reset_btn = QPushButton(tr("グローバルに戻す"))
+        reset_btn.clicked.connect(self._reset)
+        row.addWidget(reset_btn)
+        cancel_btn = QPushButton(tr("キャンセル"))
+        cancel_btn.clicked.connect(self.reject)
+        row.addWidget(cancel_btn)
+        layout.addLayout(row)
+
+    def _reset(self):
+        self.reset_requested = True
+        self.accept()
+
+    def values(self):
+        return {key: check.isChecked()
+                for key, check in self.checks.items()}
+
+
+class TriggerWordsDialog(QDialog):
+    """Trigger-word dictionary editor (1.12).
+
+    One shared table for every entry point: the images tab opens
+    it for the selected emotion, the main window's emotion
+    right-click menu opens it filtered to that emotion.  Rows are
+    the merged dictionary (standard words + the user's own layer);
+    every edit writes dictionary.user.json immediately and takes
+    effect at once, because both scorers re-read the dictionary
+    for every judgement.  The shipped dictionary is never touched.
+    """
+
+    WEIGHT_STEPS = ((1.0, "弱い"), (2.0, "普通"), (3.0, "強い"))
+
+    # (config key, label, tooltip) for the match options, shared
+    # by the global one-line row and the per-word override modal.
+    MATCH_OPTIONS_UI = (
+        ("case_sensitive", "大文字小文字を区別",
+         "オフにすると Lucy と lucy を同じ単語として扱います"),
+        ("exact", "完全一致",
+         "オンにすると、単語が文や句読点で区切られた独立した形で"
+         "現れたときだけ反応します。オフは部分一致（含んでいれば反応）です"),
+        ("kana_fold", "かな/カナを同一視",
+         "オンにすると カワイイ と かわいい を同じ単語として扱います。"
+         "いく/イク のような書き分けも同一視されます"),
+    )
+
+    def __init__(self, parent=None, emotion_filter=None,
+                 user_path=None, base=None, match_settings=None,
+                 on_match_change=None):
+        super().__init__(parent)
+        self.user_path = user_path
+        self.base = base if base is not None else core.base_dictionary()
+        self.user = core.load_user_dictionary(user_path)
+        # The global match options live in the app config (so
+        # anything can share them); this dialog edits that dict in
+        # place and reports changes through on_match_change.
+        self.match_settings = match_settings \
+            if isinstance(match_settings, dict) else {}
+        self.on_match_change = on_match_change
+        self.setWindowTitle(tr("トリガー単語一覧"))
+        # Its own window, independent of the settings dialog:
+        # entries grow over time, so start large and stay
+        # freely resizable.
+        self.resize(760, 640)
+        self.setMinimumSize(560, 420)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(tr(
+            "チャットの文に含まれる単語から感情を判定するための辞書です。"
+            "変更・削除・登録はあなた専用の辞書に保存され、標準の辞書は"
+            "変わりません（削除した標準の単語は「元に戻す」で復活します）。")))
+        name_row = QHBoxLayout()
+        name_row.addWidget(QLabel(tr("$user（あなたの名前）")))
+        self.user_name_edit = QLineEdit(self.user.get("user_name", ""))
+        self.user_name_edit.setPlaceholderText(tr(
+            "単語の中で $user と書くと、この名前で判定します"))
+        self.user_name_edit.editingFinished.connect(
+            self._save_user_name)
+        name_row.addWidget(self.user_name_edit, 1)
+        layout.addLayout(name_row)
+        match_row = QHBoxLayout()
+        match_row.addWidget(QLabel(tr("判定の設定")))
+        self.match_checks = {}
+        for key, label, tip in self.MATCH_OPTIONS_UI:
+            check = QCheckBox(tr(label))
+            check.setToolTip(tr(tip))
+            check.setChecked(bool(self.match_settings.get(
+                key, core.MATCH_SETTING_DEFAULTS[key])))
+            check.toggled.connect(
+                lambda on, k=key: self._set_match_global(k, on))
+            self.match_checks[key] = check
+            match_row.addWidget(check)
+        match_row.addStretch(1)
+        layout.addLayout(match_row)
+        layout.addWidget(QLabel(tr(
+            "単語の書き方: そのまま書けば部分一致。全角の ＆ で区切ると"
+            "全部含まれるときだけ反応（AND）、｜ で区切るとどれか1つで"
+            "反応（OR）します。演算子は下のボタンから挿入してください"
+            "（半角の & や | は単語の一部として扱います）。$avatar は"
+            "アバター名、$user はあなたの名前です。"
+            "例: $avatar ＆ かわいい｜可愛い")))
+        layout.addWidget(QLabel(tr(
+            "一覧では「または」の候補が先にまとまる形で表示されます"
+            "（IT の AND 優先とは逆です）。行をダブルクリックすると"
+            "入力フォームに戻して編集できます。")))
+        filter_row = QHBoxLayout()
+        filter_row.addWidget(QLabel(tr("感情")))
+        self.filter_combo = QComboBox()
+        self.filter_combo.addItem(tr("すべて"), None)
+        for emotion in core.ALL_EMOTIONS:
+            self.filter_combo.addItem(emotion_label(emotion), emotion)
+        if emotion_filter in core.ALL_EMOTIONS:
+            self.filter_combo.setCurrentIndex(
+                core.ALL_EMOTIONS.index(emotion_filter) + 1)
+        self.filter_combo.currentIndexChanged.connect(
+            lambda _i: self._rebuild())
+        filter_row.addWidget(self.filter_combo)
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText(tr("単語で絞り込み"))
+        self.search_edit.textChanged.connect(lambda _t: self._rebuild())
+        filter_row.addWidget(self.search_edit, 1)
+        self.search_exact = QCheckBox(tr("完全一致"))
+        self.search_exact.setToolTip(tr(
+            "オフ: 入力した文字を含む単語を表示（部分一致）。"
+            "オン: 入力と完全に同じ単語だけを表示"))
+        self.search_exact.toggled.connect(lambda _c: self._rebuild())
+        filter_row.addWidget(self.search_exact)
+        layout.addLayout(filter_row)
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(
+            [tr("単語"), tr("感情"), tr("強さ"), tr("状態"),
+             tr("個別設定")])
+        self.table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.Stretch)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SingleSelection)
+        self.table.itemSelectionChanged.connect(self._sync_actions)
+        self.table.cellDoubleClicked.connect(self._load_row_to_form)
+        layout.addWidget(self.table, 1)
+        action_row = QHBoxLayout()
+        self.delete_btn = QPushButton(tr("削除"))
+        self.delete_btn.clicked.connect(self._delete_selected)
+        self.restore_btn = QPushButton(tr("元に戻す"))
+        self.restore_btn.clicked.connect(self._restore_selected)
+        action_row.addWidget(self.delete_btn)
+        action_row.addWidget(self.restore_btn)
+        action_row.addStretch(1)
+        export_btn = QPushButton(tr("エクスポート…"))
+        export_btn.setToolTip(tr(
+            "登録した単語・無効リスト・個別設定を JSON で書き出します。"
+            "$avatar / $user は変数名のまま入るので、他の人と共有できます"))
+        export_btn.clicked.connect(self._export_dictionary)
+        action_row.addWidget(export_btn)
+        import_btn = QPushButton(tr("インポート…"))
+        import_btn.setToolTip(tr(
+            "書き出した辞書 JSON を取り込みます"
+            "（同じ単語は取り込み側で上書き）"))
+        import_btn.clicked.connect(self._import_dictionary)
+        action_row.addWidget(import_btn)
+        backup_btn = QPushButton(tr("バックアップから復元…"))
+        backup_btn.setToolTip(tr(
+            "インポート前に自動で保存された辞書の控えから、"
+            "丸ごと元に戻します（直近{keep}世代まで保持）",
+            keep=core.USER_DICTIONARY_BACKUP_KEEP))
+        backup_btn.clicked.connect(self._restore_backup)
+        action_row.addWidget(backup_btn)
+        clear_btn = QPushButton(tr("辞書を全クリア…"))
+        clear_btn.setToolTip(tr(
+            "ユーザー辞書を全部消す方法を案内します"
+            "（この場では消しません）"))
+        clear_btn.clicked.connect(self._show_clear_guide)
+        action_row.addWidget(clear_btn)
+        layout.addLayout(action_row)
+        add_row = QHBoxLayout()
+        self.word_edit = QLineEdit()
+        self.word_edit.setPlaceholderText(tr("単語"))
+        self.word_edit.setToolTip(tr(
+            "｜ で束ねた候補が先にまとまります。"
+            "例: $avatar ＆ かわいい｜可愛い は「名前があり、かつ"
+            "（かわいい または 可愛い）」の意味です"))
+        add_row.addWidget(self.word_edit, 1)
+        and_btn = QPushButton(tr("AND ＆"))
+        and_btn.setToolTip(tr(
+            "カーソル位置に ＆ を挿入します（全部含まれるときだけ反応）。"
+            "＆ は ｜ で束ねたまとまり同士を結びます"))
+        and_btn.clicked.connect(lambda: self.word_edit.insert(" ＆ "))
+        add_row.addWidget(and_btn)
+        or_btn = QPushButton(tr("OR ｜"))
+        or_btn.setToolTip(tr(
+            "カーソル位置に ｜ を挿入します（どれか1つで反応）。"
+            "｜ で束ねた候補が先にまとまります（IT の AND 優先とは逆です）"))
+        or_btn.clicked.connect(lambda: self.word_edit.insert(" ｜ "))
+        add_row.addWidget(or_btn)
+        paste_btn = QPushButton(tr("貼り付け"))
+        paste_btn.setToolTip(tr("クリップボードのテキストを単語欄へ貼ります"))
+        paste_btn.clicked.connect(self._paste_word)
+        add_row.addWidget(paste_btn)
+        self.add_emotion_combo = QComboBox()
+        for emotion in core.ALL_EMOTIONS:
+            self.add_emotion_combo.addItem(
+                emotion_label(emotion), emotion)
+        if emotion_filter in core.ALL_EMOTIONS:
+            self.add_emotion_combo.setCurrentIndex(
+                core.ALL_EMOTIONS.index(emotion_filter))
+        add_row.addWidget(self.add_emotion_combo)
+        self.add_weight_combo = QComboBox()
+        for weight, label in self.WEIGHT_STEPS:
+            self.add_weight_combo.addItem(tr(label), weight)
+        self.add_weight_combo.setCurrentIndex(1)
+        add_row.addWidget(self.add_weight_combo)
+        add_btn = QPushButton(tr("追加"))
+        add_btn.clicked.connect(self._add_word)
+        add_row.addWidget(add_btn)
+        layout.addLayout(add_row)
+        close_row = QHBoxLayout()
+        close_row.addStretch(1)
+        close_btn = QPushButton(tr("閉じる"))
+        close_btn.clicked.connect(self.accept)
+        close_row.addWidget(close_btn)
+        layout.addLayout(close_row)
+        self._rebuild()
+
+    # -- row model -------------------------------------------------
+    def _rows(self):
+        """(word, emotion, weight, kind) rows: the merged active
+        words, then the disabled ones (emotion = their base one)."""
+        merged = core.merged_dictionary(self.base, self.user)["emotions"]
+        base_emotions = core.dictionary_emotions(self.base)
+        user_words = {w for words in self.user["emotions"].values()
+                      for w in words}
+        rows = []
+        for emotion in core.ALL_EMOTIONS:
+            for word, weight in sorted(
+                    (merged.get(emotion) or {}).items()):
+                kind = "カスタム" if word in user_words else "標準"
+                rows.append((word, emotion, weight, kind))
+        for word in self.user["disabled"]:
+            base_emotion = next(
+                (e for e, words in base_emotions.items()
+                 if isinstance(words, (dict, list)) and word in words),
+                None)
+            weight = None
+            if isinstance(base_emotions.get(base_emotion), dict):
+                weight = base_emotions[base_emotion].get(word)
+            rows.append((word, base_emotion, weight, "無効"))
+        return rows
+
+    def _rebuild(self):
+        emotion_filter = self.filter_combo.currentData()
+        query = self.search_edit.text().strip()
+        exact = self.search_exact.isChecked()
+
+        def _hit(word):
+            if not query:
+                return True
+            return word == query if exact else query in word
+
+        self._visible = [
+            row for row in self._rows()
+            if (emotion_filter is None or row[1] == emotion_filter)
+            and _hit(row[0])]
+        self.table.setRowCount(len(self._visible))
+        for i, (word, emotion, weight, kind) in enumerate(self._visible):
+            word_item = QTableWidgetItem(core.format_trigger_display(
+                word, tr("かつ"), tr("または")))
+            word_item.setFlags(word_item.flags() & ~Qt.ItemIsEditable)
+            self.table.setItem(i, 0, word_item)
+            emotion_combo = QComboBox()
+            for e in core.ALL_EMOTIONS:
+                emotion_combo.addItem(emotion_label(e), e)
+            if emotion in core.ALL_EMOTIONS:
+                emotion_combo.setCurrentIndex(
+                    core.ALL_EMOTIONS.index(emotion))
+            emotion_combo.setEnabled(kind != "無効")
+            emotion_combo.currentIndexChanged.connect(
+                lambda _idx, w=word, c=emotion_combo:
+                    self._change_emotion(w, c))
+            self.table.setCellWidget(i, 1, emotion_combo)
+            weight_combo = QComboBox()
+            for w_value, label in self.WEIGHT_STEPS:
+                weight_combo.addItem(tr(label), w_value)
+            if weight is not None:
+                step = min(range(len(self.WEIGHT_STEPS)),
+                           key=lambda s: abs(self.WEIGHT_STEPS[s][0]
+                                             - float(weight)))
+                weight_combo.setCurrentIndex(step)
+            weight_combo.setEnabled(kind != "無効")
+            weight_combo.currentIndexChanged.connect(
+                lambda _idx, w=word, e=emotion, c=weight_combo:
+                    self._change_weight(w, e, c))
+            self.table.setCellWidget(i, 2, weight_combo)
+            kind_item = QTableWidgetItem(tr(kind))
+            kind_item.setFlags(kind_item.flags() & ~Qt.ItemIsEditable)
+            if kind == "無効":
+                kind_item.setForeground(QColor(150, 150, 150))
+            self.table.setItem(i, 3, kind_item)
+            overridden = word in self.user.get("overrides", {})
+            override_btn = QPushButton(
+                tr("個別●") if overridden else tr("個別"))
+            override_btn.setToolTip(tr(
+                "この単語だけ判定の設定を上書きします"
+                "（●は上書き中）"))
+            override_btn.clicked.connect(
+                lambda _c, w=word: self._open_override(w))
+            self.table.setCellWidget(i, 4, override_btn)
+        self._sync_actions()
+
+    # -- mutations (saved immediately) ------------------------------
+    def _save(self):
+        core.save_user_dictionary(self.user, self.user_path)
+
+    def _set_match_global(self, key, on):
+        self.match_settings[key] = bool(on)
+        if self.on_match_change:
+            self.on_match_change()
+
+    def _open_override(self, word):
+        effective = core.effective_match_options(
+            core.dictionary_match_setting(
+                {"dictionary_match": self.match_settings}),
+            self.user.get("overrides", {}), word)
+        dlg = TriggerWordOverrideDialog(word, effective, self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        if dlg.reset_requested:
+            core.user_dictionary_clear_override(self.user, word)
+        else:
+            core.user_dictionary_set_override(
+                self.user, word, dlg.values())
+        self._save()
+        self._rebuild()
+
+    def _save_user_name(self):
+        self.user["user_name"] = self.user_name_edit.text().strip()
+        self._save()
+
+    def _change_emotion(self, word, combo):
+        emotion = combo.currentData()
+        row = next((r for r in self._visible if r[0] == word), None)
+        if emotion is None or row is None or emotion == row[1]:
+            return
+        core.user_dictionary_set_word(
+            self.user, word, emotion, row[2] or 2.0)
+        self._save()
+        self._rebuild()
+
+    def _change_weight(self, word, emotion, combo):
+        weight = combo.currentData()
+        row = next((r for r in self._visible if r[0] == word), None)
+        if weight is None or row is None or emotion is None:
+            return
+        if row[3] != "無効" and float(weight) == float(row[2] or 0):
+            return
+        core.user_dictionary_set_word(self.user, word, emotion, weight)
+        self._save()
+        self._rebuild()
+
+    def _selected_row(self):
+        row = self.table.currentRow()
+        if 0 <= row < len(getattr(self, "_visible", [])):
+            return self._visible[row]
+        return None
+
+    def _load_row_to_form(self, row, _column):
+        """Double-clicking a row loads its raw entry back into the
+        input form, so an expression can be edited and re-added
+        (the original row is then removed with 削除)."""
+        if not (0 <= row < len(self._visible)):
+            return
+        word, emotion, _weight, _kind = self._visible[row]
+        self.word_edit.setText(word)
+        idx = self.add_emotion_combo.findData(emotion)
+        if idx >= 0:
+            self.add_emotion_combo.setCurrentIndex(idx)
+        self.word_edit.setFocus()
+
+    def _sync_actions(self):
+        row = self._selected_row()
+        self.delete_btn.setEnabled(bool(row) and row[3] != "無効")
+        self.restore_btn.setEnabled(bool(row) and row[3] == "無効")
+
+    def _delete_selected(self):
+        row = self._selected_row()
+        if not row or row[3] == "無効":
+            return
+        core.user_dictionary_disable_word(self.user, row[0], self.base)
+        self._save()
+        self._rebuild()
+
+    def _restore_selected(self):
+        row = self._selected_row()
+        if not row or row[3] != "無効":
+            return
+        core.user_dictionary_restore_word(self.user, row[0])
+        self._save()
+        self._rebuild()
+
+    def _paste_word(self):
+        text = QApplication.clipboard().text().strip()
+        if text:
+            self.word_edit.setText(text.splitlines()[0].strip())
+
+    def _duplicate_notice(self, word, target_emotion):
+        """Warning text when registering `word` would collide with
+        an existing entry, else None. A word lives in exactly one
+        emotion, so a collision means a move, an overwrite of the
+        strength, or re-enabling a disabled word."""
+        row = next((r for r in self._rows() if r[0] == word), None)
+        if row is None:
+            return None
+        _w, current, _weight, kind = row
+        if kind == "無効":
+            return tr("「{word}」は現在無効になっています。"
+                      "「{emotion}」で有効化しますか？",
+                      word=word,
+                      emotion=emotion_label(target_emotion))
+        if current != target_emotion:
+            return tr("「{word}」は既に「{current}」に登録されています。"
+                      "「{target}」へ移動しますか？",
+                      word=word, current=emotion_label(current),
+                      target=emotion_label(target_emotion))
+        return tr("「{word}」は既に「{emotion}」に登録されています。"
+                  "強さを上書きしますか？",
+                  word=word, emotion=emotion_label(target_emotion))
+
+    def _add_word(self):
+        word = self.word_edit.text().strip()
+        if not word:
+            return
+        target = self.add_emotion_combo.currentData()
+        notice = self._duplicate_notice(word, target)
+        if notice is not None:
+            answer = QMessageBox.question(
+                self, tr("登録済みの単語"), notice,
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer != QMessageBox.Yes:
+                return
+        core.user_dictionary_set_word(
+            self.user, word, target,
+            self.add_weight_combo.currentData())
+        self._save()
+        self.word_edit.clear()
+        self._rebuild()
+
+    # -- export / import -------------------------------------------
+    def _export_dictionary(self):
+        """Write the user dictionary (words, disabled list and
+        per-word overrides) as JSON. Entries keep $avatar / $user
+        as variable names, so a shared file works as-is for other
+        users; the $user name itself is personal and stays out."""
+        path, _filter = QFileDialog.getSaveFileName(
+            self, tr("辞書をエクスポート"), "yomuse-dictionary.json",
+            tr("JSON (*.json)"))
+        if not path:
+            return
+        payload = {
+            "emotions": self.user["emotions"],
+            "disabled": self.user["disabled"],
+            "overrides": self.user["overrides"],
+        }
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False, indent=2)
+        except OSError as exc:
+            QMessageBox.warning(
+                self, tr("エクスポートできませんでした"), str(exc))
+
+    def _confirm_import_collisions(self, collisions):
+        """Ask what to do about imported words that already exist:
+        "overwrite", "skip" (import only the new words) or
+        "cancel"."""
+        shown = "、".join(collisions[:5])
+        if len(collisions) > 5:
+            shown += " …"
+        box = QMessageBox(
+            QMessageBox.Question, tr("登録済みの単語があります"),
+            tr("取り込む単語のうち{count}件が既に登録されています"
+               "（{words}）。"
+               "上書きしますか、それとも重複分を除いて取り込みますか？",
+               count=len(collisions), words=shown), parent=self)
+        overwrite_btn = box.addButton(
+            tr("上書きして取り込む"), QMessageBox.AcceptRole)
+        skip_btn = box.addButton(
+            tr("重複分は除いて取り込む"), QMessageBox.ActionRole)
+        box.addButton(tr("キャンセル"), QMessageBox.RejectRole)
+        box.setDefaultButton(overwrite_btn)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is overwrite_btn:
+            return "overwrite"
+        if clicked is skip_btn:
+            return "skip"
+        return "cancel"
+
+    def _recommend_backup_before_import(self):
+        """Recommend exporting the current dictionary as a backup
+        before an import changes it. Returns False when the user
+        cancels the import here."""
+        box = QMessageBox(
+            QMessageBox.Question, tr("バックアップの推奨"),
+            tr("インポートで既存の登録が変わることがあります。"
+               "先に現在の辞書をエクスポートして、バックアップを"
+               "取っておくことを推奨します。"), parent=self)
+        export_btn = box.addButton(
+            tr("エクスポートしてから続行"), QMessageBox.AcceptRole)
+        continue_btn = box.addButton(
+            tr("そのまま続行"), QMessageBox.ActionRole)
+        box.addButton(tr("キャンセル"), QMessageBox.RejectRole)
+        box.setDefaultButton(export_btn)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is export_btn:
+            self._export_dictionary()
+            return True
+        return clicked is continue_btn
+
+    def _import_dictionary(self):
+        """Merge an exported dictionary in. A backup export is
+        recommended first; words that already exist ask before
+        overwriting (see _confirm_import_collisions); new words
+        are simply added."""
+        path, _filter = QFileDialog.getOpenFileName(
+            self, tr("辞書をインポート"), "",
+            tr("JSON (*.json)"))
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(
+                self, tr("インポートできませんでした"), str(exc))
+            return
+        if not isinstance(data, dict):
+            QMessageBox.warning(
+                self, tr("インポートできませんでした"),
+                tr("辞書ファイルの形式が違います"))
+            return
+        if not self._recommend_backup_before_import():
+            return
+        emotions = core.dictionary_emotions(data)
+        disabled = data.get("disabled")
+        if not isinstance(disabled, list):
+            disabled = []
+        imported_words = set()
+        for emotion, words in emotions.items():
+            if emotion in core.ALL_EMOTIONS \
+                    and isinstance(words, dict):
+                imported_words.update(words)
+        imported_words.update(
+            w for w in disabled if isinstance(w, str))
+        existing = {row[0] for row in self._rows()}
+        collisions = sorted(imported_words & existing)
+        skip = set()
+        if collisions:
+            choice = self._confirm_import_collisions(collisions)
+            if choice == "cancel":
+                return
+            if choice == "skip":
+                skip = set(collisions)
+        # Snapshot the current state first, so the import can be
+        # undone exactly (see _restore_backup). Without a snapshot
+        # there is no guaranteed way back, so a failure stops here.
+        try:
+            core.snapshot_user_dictionary(self.user_path)
+        except OSError as exc:
+            QMessageBox.warning(
+                self, tr("インポートできませんでした"),
+                tr("バックアップの作成に失敗しました: {error}",
+                   error=exc))
+            return
+        count = 0
+        for emotion, words in emotions.items():
+            if emotion not in core.ALL_EMOTIONS \
+                    or not isinstance(words, dict):
+                continue
+            for word, weight in words.items():
+                if word in skip:
+                    continue
+                core.user_dictionary_set_word(
+                    self.user, word, emotion, weight)
+                count += 1
+        for word in disabled:
+            if isinstance(word, str) and word not in skip:
+                core.user_dictionary_disable_word(
+                    self.user, word, self.base)
+        overrides = data.get("overrides")
+        if isinstance(overrides, dict):
+            for word, options in overrides.items():
+                if isinstance(options, dict) and word not in skip:
+                    core.user_dictionary_set_override(
+                        self.user, word, options)
+        self._save()
+        self._rebuild()
+        if skip:
+            message = tr("{count}件の単語を取り込みました"
+                         "（重複{skipped}件は除きました）",
+                         count=count, skipped=len(skip))
+        else:
+            message = tr("{count}件の単語を取り込みました",
+                         count=count)
+        QMessageBox.information(
+            self, tr("インポートしました"), message)
+
+    def _user_dictionary_file(self):
+        return Path(self.user_path) if self.user_path \
+            else core.user_dictionary_path()
+
+    def _show_clear_guide(self):
+        """Full clear is deliberately manual: the user dictionary
+        is one file, so this dialog only shows where it lives and
+        how to delete it. The app itself deletes nothing here."""
+        path = self._user_dictionary_file()
+        box = QMessageBox(
+            QMessageBox.Information, tr("辞書を全クリアするには"),
+            tr("ユーザー辞書はこのファイルに保存されています:\n"
+               "{path}\n\n"
+               "全クリアするには、YoMuse を終了してからこのファイルを"
+               "削除してください。次回起動時は空の辞書で始まります。\n"
+               "バックアップからも戻せなくするには、同じフォルダにある "
+               "dictionary.user.backup-*.json も一緒に削除してください。",
+               path=str(path)), parent=self)
+        box.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        box.exec()
+
+    def _restore_backup(self):
+        """Full-restore the user dictionary from the newest
+        import snapshot. The dictionary state lives in a single
+        file, so replacing it brings the exact earlier state
+        back; a snapshot of the pre-restore state is taken first,
+        so the restore itself can be undone too."""
+        backups = core.user_dictionary_backup_paths(self.user_path)
+        if not backups:
+            QMessageBox.information(
+                self, tr("バックアップがありません"),
+                tr("インポート前のバックアップはまだありません。"))
+            return
+        newest = backups[0]
+        when = newest.stem
+        match = re.search(r"backup-(\d{8})-(\d{6})", newest.name)
+        if match:
+            try:
+                when = datetime.strptime(
+                    match.group(1) + match.group(2),
+                    "%Y%m%d%H%M%S").strftime("%Y/%m/%d %H:%M:%S")
+            except ValueError:
+                when = newest.stem
+        answer = QMessageBox.question(
+            self, tr("バックアップから復元"),
+            tr("辞書を {when} の状態に丸ごと戻しますか？"
+               "今の状態もバックアップに残るので、復元自体も"
+               "元に戻せます。", when=when),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            core.snapshot_user_dictionary(self.user_path)
+            restored = core.restore_user_dictionary_backup(
+                newest, self.user_path)
+        except OSError as exc:
+            QMessageBox.warning(
+                self, tr("復元できませんでした"), str(exc))
+            return
+        if restored is None:
+            QMessageBox.warning(
+                self, tr("復元できませんでした"),
+                tr("バックアップファイルが読めませんでした"))
+            return
+        self.user = restored
+        self.user_name_edit.setText(restored.get("user_name", ""))
+        self._rebuild()
+        QMessageBox.information(
+            self, tr("復元しました"),
+            tr("辞書を {when} の状態に戻しました", when=when))
 
 
 class ImageEditDialog(QDialog):
@@ -2909,7 +3615,8 @@ class SettingsDialog(QDialog):
         layout.addWidget(QLabel(
             tr("感情ごとの画像。チップを選ぶと、下でその画像を編集できます。"
             "image\\感情名\\ フォルダに置くか、「編集」から追加できます"
-            "（未登録なら通常で代用）。")))
+            "（未登録なら通常で代用）。感情ごとに会話用も登録でき、"
+            "読み上げ中はその感情の会話用が優先されます。")))
         # Slot chips: every slot (standard face, state slots, then
         # emotions incl. Extra when enabled), several per row.
         self._image_slot = "neutral"
@@ -2954,13 +3661,32 @@ class SettingsDialog(QDialog):
         form_row.addWidget(self.img_form)
         form_row.addStretch(1)
         editor_layout.addWidget(self.img_form_row)
+        # Normal / speaking variant toggle (1.12): emotion slots
+        # carry two image sets; the speaking set is what read-aloud
+        # shows for that emotion.  State slots have a single set.
+        self._image_variant = "normal"
+        self.img_variant_row = QWidget()
+        variant_row = QHBoxLayout(self.img_variant_row)
+        variant_row.setContentsMargins(0, 0, 0, 0)
+        variant_row.addWidget(QLabel(tr("用途")))
+        self.img_variant_normal = QPushButton(tr("通常用"))
+        self.img_variant_speaking = QPushButton(tr("会話用"))
+        for btn, variant in ((self.img_variant_normal, "normal"),
+                             (self.img_variant_speaking, "speaking")):
+            btn.setCheckable(True)
+            btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+            btn.clicked.connect(
+                lambda _=False, v=variant: self._select_image_variant(v))
+            variant_row.addWidget(btn)
+        variant_row.addStretch(1)
+        editor_layout.addWidget(self.img_variant_row)
         self.img_thumbs = QHBoxLayout()
         editor_layout.addLayout(self.img_thumbs)
         btn_row = QHBoxLayout()
         self.img_edit_btn = QPushButton(tr("編集"))
         self.img_edit_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.img_edit_btn.clicked.connect(
-            lambda: self._edit_images(self._image_slot))
+            lambda: self._edit_images(self._effective_image_slot()))
         btn_row.addWidget(self.img_edit_btn)
         self.img_gen_image_btn = QPushButton()
         self.img_gen_image_btn.setSizePolicy(
@@ -2983,6 +3709,22 @@ class SettingsDialog(QDialog):
         self._refresh_gen_buttons()
         btn_row.addStretch(1)
         editor_layout.addLayout(btn_row)
+        # Trigger words for the selected emotion (1.12): shown
+        # where the emotion's images are edited; the full table
+        # (every emotion, change / delete / register) opens in the
+        # shared dialog, filtered to this emotion.
+        dict_row = QHBoxLayout()
+        self.dict_caption_label = QLabel(tr("トリガー単語"))
+        dict_row.addWidget(self.dict_caption_label)
+        self.dict_words_label = QLabel()
+        self.dict_words_label.setWordWrap(True)
+        dict_row.addWidget(self.dict_words_label, 1)
+        self.dict_open_btn = QPushButton(tr("トリガー単語一覧…"))
+        self.dict_open_btn.setSizePolicy(
+            QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.dict_open_btn.clicked.connect(self._open_trigger_words)
+        dict_row.addWidget(self.dict_open_btn)
+        editor_layout.addLayout(dict_row)
         layout.addWidget(editor)
         self._refresh_images()
         pack_row = QHBoxLayout()
@@ -3051,17 +3793,40 @@ class SettingsDialog(QDialog):
 
     def _select_image_slot(self, slot):
         self._image_slot = slot
+        self._image_variant = "normal"
         for name, chip in self.image_chips.items():
             chip.setChecked(name == slot)
         self._refresh_image_editor()
 
+    def _select_image_variant(self, variant):
+        self._image_variant = variant
+        self._refresh_image_editor()
+
+    def _effective_image_slot(self):
+        """The storage key the editor acts on: an emotion's
+        speaking variant while the 会話用 toggle is on; the slot
+        itself otherwise (state slots have no variants)."""
+        slot = self._image_slot
+        if slot in core.STATE_IMAGE_STATES or \
+                getattr(self, "_image_variant", "normal") != "speaking":
+            return slot
+        return core.speaking_variant_key(slot)
+
     def _refresh_image_editor(self):
         self._refresh_gen_buttons()
         slot = self._image_slot
-        paths = core.emotion_image_paths(self.cfg, slot)
+        eff = self._effective_image_slot()
+        paths = core.emotion_image_paths(self.cfg, eff)
         self.img_title.setText(
-            f"{image_slot_label(slot)} ({slot})")
+            f"{image_slot_label(eff)} ({eff})")
         is_state = slot in core.STATE_IMAGE_STATES
+        # Variant toggle: emotion slots only (incl. the standard
+        # face); state slots keep their single set.
+        self.img_variant_row.setVisible(not is_state)
+        self.img_variant_normal.setChecked(
+            getattr(self, "_image_variant", "normal") == "normal")
+        self.img_variant_speaking.setChecked(
+            getattr(self, "_image_variant", "normal") == "speaking")
         # Enable checkbox: emotions only (not the standard face,
         # not the state slots) — same semantics as the old rows.
         self.img_enable.setVisible(not is_state and slot != "neutral")
@@ -3077,8 +3842,23 @@ class SettingsDialog(QDialog):
             self.img_form.setCurrentIndex(max(0, self.img_form.findData(
                 core.state_image_form(self.cfg, slot))))
             self.img_form.blockSignals(False)
+        # Trigger words belong to the emotion itself, not to the
+        # normal/speaking variant; state slots have none.
+        is_state_slot = slot in core.STATE_IMAGE_STATES
+        self.dict_caption_label.setVisible(not is_state_slot)
+        self.dict_words_label.setVisible(not is_state_slot)
+        self.dict_open_btn.setVisible(not is_state_slot)
+        if not is_state_slot:
+            words = (core.effective_dictionary()["emotions"]
+                     .get(slot) or {})
+            self.dict_words_label.setText(
+                "、".join(core.format_trigger_display(
+                    w, tr("かつ"), tr("または"))
+                    for w in sorted(words)) if words else tr("（未登録）"))
         if paths:
             self.img_count.setText(tr("{count}枚", count=len(paths)))
+        elif eff != slot:
+            self.img_count.setText(tr("未登録（共通の会話中か通常で代用）"))
         elif is_state:
             self.img_count.setText(tr("未登録（現在の顔で代用）"))
         else:
@@ -3109,11 +3889,21 @@ class SettingsDialog(QDialog):
         self.img_gen_video_btn.setText(
             tr("{name}に生成依頼（動画）", name=name))
 
+    def _open_trigger_words(self):
+        slot = self._image_slot
+        emotion = slot if slot in core.ALL_EMOTIONS else None
+        TriggerWordsDialog(
+            self, emotion_filter=emotion,
+            match_settings=self.cfg.setdefault(
+                "dictionary_match", {})).exec()
+        self._refresh_image_editor()
+
     def _generation_request(self, media="image"):
         """Ready-to-paste prompt asking the user's Muse to
         generate an image — or a short video — for the selected
         slot."""
-        slot = self._image_slot
+        slot = self._effective_image_slot()
+        variant = core.is_speaking_variant_key(slot)
         name = self.cfg.get("avatar_name") or "YoMuse"
         label = image_slot_label(slot)
         if slot in core.STATE_IMAGE_STATES:
@@ -3130,6 +3920,13 @@ class SettingsDialog(QDialog):
                 tr("・正方形（1:1）の短い動画にしてください"),
                 tr("・今のアバターと同じキャラクター・画風で、"
                    "この表情・状態に合った動きにしてください"),
+            ]
+            if variant:
+                lines.append(tr(
+                    "・会話中（読み上げ中）に、その感情のまま表示する"
+                    "動画です。その感情を保ったまま喋っている動きに"
+                    "してください（口元の動きを中心に）"))
+            lines += [
                 tr("・アニメーションWebPはループ再生で使うので、"
                    "最初と最後が自然につながる動きにしてください"),
                 tr("・変換したアニメーションWebPをファイルに保存し、"
@@ -3146,7 +3943,12 @@ class SettingsDialog(QDialog):
                 tr("・今のアバターと同じキャラクター・画風で、"
                    "顔がよく分かる構図にしてください"),
             ]
-            if slot == "speaking":
+            if variant:
+                lines.append(tr(
+                    "・会話中（読み上げ中）に、その感情のまま表示する"
+                    "画像です。喋っている途中の表情（口が少し開いた"
+                    "瞬間など）にしてください"))
+            elif slot == "speaking":
                 lines.append(tr(
                     "・会話中（読み上げ中）に表示する画像です。可能なら、"
                     "口元が動くアニメーションWebP（ループ）にしてください"))
@@ -5062,8 +5864,12 @@ class AvatarWindow(QMainWindow):
         clear = menu.addAction(tr("このチャットのベースを解除"))
         clear.setEnabled(bool(cid) and cid in self.cfg.get(
             "chat_base_emotions", {}))
+        menu.addSeparator()
+        words = menu.addAction(tr("トリガー単語編集"))
         chosen = menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
-        if chosen is register and cid:
+        if chosen is words:
+            self.open_trigger_words(emotion)
+        elif chosen is register and cid:
             self.cfg.setdefault("chat_base_emotions", {})[cid] = {
                 "label": title or cid, "emotion": emotion}
             core.save_json(CONFIG_PATH, self.cfg)
@@ -5214,10 +6020,18 @@ class AvatarWindow(QMainWindow):
             existing = core.emotion_image_paths(self.cfg, "thinking")
             if existing:
                 slot = "thinking"
+        if self.state != "speaking":
+            self._speaking_slot = None
         if not existing and self.state == "speaking":
-            existing = core.emotion_image_paths(self.cfg, "speaking")
-            if existing:
-                slot = "speaking"
+            # Speaking speaks with the current emotion's voice
+            # (1.12): its speaking variant first, the common
+            # speaking slot as fallback, then its normal images.
+            key, paths = core.resolve_speaking_slot(
+                self.cfg, self.emotion)
+            self._speaking_slot = key if paths else None
+            if paths:
+                existing = paths
+                slot = key
         if not existing:
             existing = core.emotion_image_paths(self.cfg, self.emotion)
         if not existing:
@@ -5234,7 +6048,11 @@ class AvatarWindow(QMainWindow):
                     getattr(self, "_face_path", None) not in existing:
                 first = getattr(self, "_face_path", None) is None
                 self._face_emotion = slot
-                if slot == "speaking":
+                speaking_face = (
+                    self.state == "speaking"
+                    and getattr(self, "_speaking_slot", None) is not None
+                    and slot == self._speaking_slot)
+                if speaking_face:
                     # Multi-image speaking slots re-pick at random,
                     # excluding the image shown last time the slot was
                     # active, so consecutive showings differ.
@@ -5245,7 +6063,7 @@ class AvatarWindow(QMainWindow):
                 else:
                     self._face_path = random.choice(existing)
                 slot_fade = False
-                if slot == "speaking":
+                if speaking_face:
                     # Entering the speaking slot fades when the
                     # switch plays under the animation treatment —
                     # the slot's dedicated 500 ms crossfade, not
@@ -5281,10 +6099,11 @@ class AvatarWindow(QMainWindow):
         to a randomly re-picked image (never the one just shown, when
         there is a choice). Other slots keep looping the same image,
         as before."""
-        if self.state != "speaking" or \
-                getattr(self, "_face_emotion", None) != "speaking":
+        slot = getattr(self, "_speaking_slot", None)
+        if self.state != "speaking" or not slot or \
+                getattr(self, "_face_emotion", None) != slot:
             return
-        existing = core.emotion_image_paths(self.cfg, "speaking")
+        existing = core.emotion_image_paths(self.cfg, slot)
         if len(existing) <= 1:
             return
         nxt = core.pick_state_image(existing, self._face_path)
@@ -5317,12 +6136,14 @@ class AvatarWindow(QMainWindow):
         timer = getattr(self, "_speaking_still_timer", None)
         if timer is None:
             return
+        slot = getattr(self, "_speaking_slot", None)
         active = (
             self.state == "speaking"
-            and getattr(self, "_face_emotion", None) == "speaking"
+            and bool(slot)
+            and getattr(self, "_face_emotion", None) == slot
             and hasattr(self, "face_canvas")
             and getattr(self.face_canvas, "_movie", None) is None
-            and len(core.emotion_image_paths(self.cfg, "speaking")) > 1)
+            and len(core.emotion_image_paths(self.cfg, slot)) > 1)
         if active:
             timer.start(int(core.speaking_still_delay_s() * 1000))
         else:
@@ -5559,10 +6380,13 @@ class AvatarWindow(QMainWindow):
         # chat-detected emotion wins.
         emotion = line["emotion"]
         if emotion == "neutral":
-            dictionary = core.load_json(
-                HERE / "dictionary.json",
-                core.load_json(HERE / "dictionary.default.json", {}))
-            detected, _ = core.score_emotions(text, dictionary)
+            user_dict = core.load_user_dictionary()
+            detected, _ = core.score_emotions(
+                text, core.effective_dictionary(), macros={
+                    "avatar": self.cfg.get("avatar_name", ""),
+                    "user": user_dict.get("user_name", ""),
+                }, settings=core.dictionary_match_setting(self.cfg),
+                overrides=user_dict.get("overrides", {}))
             emotion = detected or "neutral"
         self._line_emotion = emotion if emotion != "neutral" else None
         if self.state != "speaking":
@@ -5576,6 +6400,15 @@ class AvatarWindow(QMainWindow):
             self.status_label.setText(tr(
                 "ひとことを受信しました（追加 {count}件）",
                 count=report.get("added", 0)))
+
+    def open_trigger_words(self, emotion=None):
+        """The shared trigger-word table, filtered to one emotion
+        when opened from that emotion's right-click menu (1.12)."""
+        TriggerWordsDialog(
+            self, emotion_filter=emotion,
+            match_settings=self.cfg.setdefault("dictionary_match", {}),
+            on_match_change=lambda: core.save_json(
+                CONFIG_PATH, self.cfg)).exec()
 
     def open_lines_editor(self):
         LinesEditor(self.store, self.cfg, self).exec()
@@ -6622,6 +7455,8 @@ def main(argv=None):
         return cfg.get("voice", {})
 
     hub.settings_provider = _settings_provider
+    hub.names_provider = lambda: {"avatar": cfg.get("avatar_name", "")}
+    hub.match_provider = lambda: core.dictionary_match_setting(cfg)
     hub.settings_listener = _settings_listener
     core.ensure_image_folders(cfg.get("extra_enabled", False))
     host = cfg.get("host", "127.0.0.1")

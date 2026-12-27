@@ -12,6 +12,7 @@ import re
 import sys
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 HERE = (Path(sys.executable).resolve().parent
@@ -736,6 +737,11 @@ DEFAULT_CONFIG = {
         "fonts": {},               # target -> custom font entry (FONT_TARGETS)
         "date_format": {"order": "ymd", "month": "num"},  # 1.11
     },
+    # Trigger-word matching (1.12): app-global defaults, edited
+    # from the dictionary dialog; a word may override them in the
+    # user dictionary.  Defaults preserve the historical behaviour.
+    "dictionary_match": {"case_sensitive": True, "exact": False,
+                         "kana_fold": False},
     "close_to_tray": True,
     "autostart_os": False,
     "weather": {"enabled": True, "place_name": "",
@@ -916,6 +922,7 @@ def load_config(path=None):
         if sizes.get(key) not in SIZE_SCALES:
             sizes[key] = "medium"
     appearance["date_format"] = date_format_setting(cfg)
+    cfg["dictionary_match"] = dictionary_match_setting(cfg)
     raw_fonts = appearance.get("fonts")
     fonts = {}
     if isinstance(raw_fonts, dict):
@@ -2037,16 +2044,194 @@ def line_eligible(line, context):
 # ------------------------------------------------------- emotion scoring
 NEGATIONS = ["ない", "ません", "じゃない", "ではない", "なく", "ぬ"]
 
+# Trigger-word expressions (1.12).  A dictionary entry is usually a
+# plain word, matched as a substring (which already behaves like
+# *word*).  An entry may also be an expression:
+#   terms joined by AND  (fullwidth ＆)  -- every term must appear
+#   alternatives joined by OR  (fullwidth ｜) -- any one may appear
+#   $avatar / $user macros               -- expanded from the
+#     avatar name setting / the name registered in the dictionary
+#     dialog ($avater is accepted as a spelling alias of $avatar)
+# The operators are the fullwidth characters, inserted from the
+# dialog's buttons: halfwidth & and | (and the word "and") stay
+# literal word characters, so a word like Q&A registers as itself.
+# An expression entry fires at most once (its weight once, the
+# negation check on the tail after the last matched term); a plain
+# word keeps the historical per-occurrence counting.  Script
+# variants are distinct words (いく and イク do not mean the same
+# thing, and katakana is often a deliberate choice), so there is
+# no kana folding: bundle variants with OR (かわいい|カワイイ|可愛い).
+# The extension's scorer mirrors this exactly.
+_AND_SPLIT = re.compile(r"＆")
+_OR_SPLIT = re.compile(r"｜")
 
-def score_emotions(text, dictionary):
+
+def expand_trigger_macros(word, macros):
+    """Expand $avatar / $user in a trigger entry.  An empty name
+    expands to an empty term, which simply never matches."""
+    if not macros or "$" not in word:
+        return word
+    for key in ("avatar", "user"):
+        value = macros.get(key) or ""
+        word = word.replace("$" + key, value)
+        if key == "avatar":
+            word = word.replace("$avater", value)
+    return word
+
+
+def _trigger_terms(word):
+    """Split an entry into AND terms, each a list of OR
+    alternatives (raw, macros not yet expanded).  Returns None
+    for a plain single word.  A raw-empty term (a stray trailing
+    "&", say) is dropped rather than silently disabling the
+    entry; a term whose text expands to nothing (an unregistered
+    $user, say) is kept and simply never matches."""
+    parts = _AND_SPLIT.split(word)
+    if len(parts) == 1 and not _OR_SPLIT.search(word):
+        return None
+    terms = []
+    for part in parts:
+        alternatives = [a.strip() for a in _OR_SPLIT.split(part)]
+        alternatives = [a for a in alternatives if a]
+        if alternatives:
+            terms.append(alternatives)
+    return terms
+
+
+def format_trigger_display(word, and_word="かつ", or_word="または"):
+    """Pretty-print a trigger entry for display: OR alternatives
+    group first (the opposite of the IT convention), shown in
+    parentheses when a term has several, and terms join with the
+    AND word -- "$avatar ＆ かわいい｜可愛い" becomes
+    "$avatar かつ （かわいい または 可愛い）".  Display only; the
+    stored form never changes."""
+    terms = _trigger_terms(word)
+    if terms is None:
+        return word
+    parts = []
+    for alternatives in terms:
+        if len(alternatives) == 1:
+            parts.append(alternatives[0])
+        else:
+            parts.append("（{}）".format(
+                (" " + or_word + " ").join(alternatives)))
+    return (" " + and_word + " ").join(parts)
+
+
+# Match options (1.12).  Three toggles decide how an entry is
+# matched: case sensitivity, exact (standalone-token) vs substring
+# matching, and katakana/hiragana folding.  The global defaults
+# live in the app config ("dictionary_match", edited from the
+# dictionary dialog) so anything else can share them; a word may
+# override any of them in the user dictionary.  The defaults
+# preserve the historical behaviour exactly.
+MATCH_SETTING_DEFAULTS = {"case_sensitive": True, "exact": False,
+                          "kana_fold": False}
+
+
+def dictionary_match_setting(cfg):
+    """The validated global match options stored in the config."""
+    stored = (cfg or {}).get("dictionary_match", {})
+    if not isinstance(stored, dict):
+        stored = {}
+    return {key: bool(stored.get(key, default))
+            for key, default in MATCH_SETTING_DEFAULTS.items()}
+
+
+def effective_match_options(settings, overrides, word):
+    """Global options with a word's own overrides applied."""
+    options = dict(MATCH_SETTING_DEFAULTS)
+    if isinstance(settings, dict):
+        for key in options:
+            if key in settings:
+                options[key] = bool(settings[key])
+    if isinstance(overrides, dict):
+        own = overrides.get(word)
+        if isinstance(own, dict):
+            for key in options:
+                if key in own:
+                    options[key] = bool(own[key])
+    return options
+
+
+def fold_kana(text):
+    """Fold katakana (ァ–ヶ) to hiragana; everything else passes
+    through, including the long-vowel mark."""
+    return "".join(
+        chr(ord(c) - 0x60) if 0x30A1 <= ord(c) <= 0x30F6 else c
+        for c in text)
+
+
+_BOUNDARY_CHARS = set(
+    "、。・，,.．!！?？:：;；/／\\()（）[]［］{}｛｝<>＜＞"
+    "\"'“”‘’«»~〜…‥-―ー＝=+*&%#@")
+
+
+def _bounded_find(text, needle):
+    """Yield start indices where needle occurs as a standalone
+    token: bounded by whitespace, punctuation or the string
+    edges."""
+    start = 0
+    while True:
+        idx = text.find(needle, start)
+        if idx == -1:
+            return
+        end = idx + len(needle)
+        before_ok = idx == 0 or text[idx - 1].isspace() \
+            or text[idx - 1] in _BOUNDARY_CHARS
+        after_ok = end == len(text) or text[end].isspace() \
+            or text[end] in _BOUNDARY_CHARS
+        if before_ok and after_ok:
+            yield idx
+        start = idx + 1
+
+
+def _find_hits(text, needle, exact):
+    if exact:
+        yield from _bounded_find(text, needle)
+        return
+    start = 0
+    while True:
+        idx = text.find(needle, start)
+        if idx == -1:
+            return
+        yield idx
+        start = idx + len(needle)
+
+
+def _match_variant(text, options, cache):
+    key = (options["case_sensitive"], options["kana_fold"])
+    if key not in cache:
+        variant = text
+        if options["kana_fold"]:
+            variant = fold_kana(variant)
+        if not options["case_sensitive"]:
+            variant = variant.lower()
+        cache[key] = variant
+    return cache[key]
+
+
+def _match_needle(raw, options):
+    needle = raw
+    if options["kana_fold"]:
+        needle = fold_kana(needle)
+    if not options["case_sensitive"]:
+        needle = needle.lower()
+    return needle
+
+
+def score_emotions(text, dictionary, macros=None, settings=None,
+                   overrides=None):
     """Reference keyword scoring (the real one runs in YoMuse).
 
     dictionary: {emotion: {keyword: weight}} or {emotion: [keywords]}
+    settings/overrides: match options (see MATCH_SETTING_DEFAULTS).
     Returns (emotion, intensity 0..1) or (None, 0.0).
     """
     if isinstance(dictionary, dict) and "emotions" in dictionary:
         dictionary = dictionary["emotions"]
     scores = {}
+    variants = {}
     for emotion, words in dictionary.items():
         if not isinstance(words, (dict, list)):
             continue
@@ -2054,14 +2239,51 @@ def score_emotions(text, dictionary):
             words = {w: 1.0 for w in words}
         total = 0.0
         for word, weight in words.items():
-            idx = text.find(word)
-            while idx != -1:
-                tail = text[idx + len(word): idx + len(word) + 8]
+            options = effective_match_options(settings, overrides,
+                                              word)
+            variant = _match_variant(text, options, variants)
+            terms = _trigger_terms(word)
+            if terms is None:
+                needle = _match_needle(
+                    expand_trigger_macros(word, macros), options)
+                if not needle:
+                    continue
+                for idx in _find_hits(variant, needle,
+                                      options["exact"]):
+                    tail = variant[idx + len(needle):
+                                   idx + len(needle) + 8]
+                    if any(n in tail for n in NEGATIONS):
+                        total -= weight
+                    else:
+                        total += weight
+                continue
+            # Expression entry: fires once when every AND term has
+            # at least one OR alternative present.
+            last_end = -1
+            for alternatives in terms:
+                hit_end = None
+                for alternative in alternatives:
+                    needle = _match_needle(
+                        expand_trigger_macros(alternative, macros),
+                        options)
+                    if not needle:
+                        continue
+                    for idx in _find_hits(variant, needle,
+                                          options["exact"]):
+                        hit_end = idx + len(needle)
+                        break
+                    if hit_end is not None:
+                        break
+                if hit_end is None:
+                    last_end = -1
+                    break
+                last_end = max(last_end, hit_end)
+            if last_end >= 0:
+                tail = variant[last_end: last_end + 8]
                 if any(n in tail for n in NEGATIONS):
                     total -= weight
                 else:
                     total += weight
-                idx = text.find(word, idx + len(word))
         if total > 0:
             scores[emotion] = total
     if not scores:
@@ -2069,6 +2291,229 @@ def score_emotions(text, dictionary):
     emotion = max(scores, key=scores.get)
     intensity = min(1.0, scores[emotion] / 3.0)
     return emotion, intensity
+
+
+# ------------------------------------------- user dictionary (1.12)
+# Word -> emotion assignments differ from person to person, so the
+# shipped dictionary is only the base: each user's own registrations
+# live in dictionary.user.json and are merged OVER the base at load.
+# A user-registered word moves to the registered emotion (assignment
+# semantics: it is removed from every other emotion), and a word on
+# the user's "disabled" list is removed entirely.  The shipped file
+# is never modified; deleting a registration restores base behaviour.
+
+USER_DICTIONARY_FILENAME = "dictionary.user.json"
+
+
+def user_dictionary_path():
+    return HERE / USER_DICTIONARY_FILENAME
+
+
+def dictionary_emotions(data):
+    """The {emotion: {word: weight}} mapping of a dictionary
+    document, accepting both the wrapped {"emotions": ...} shape
+    and a bare mapping."""
+    if isinstance(data, dict):
+        inner = data.get("emotions")
+        if isinstance(inner, dict):
+            return inner
+        return data
+    return {}
+
+
+def load_user_dictionary(path=None):
+    """Normalised {"emotions": {...}, "disabled": [...]}; unknown
+    emotions and malformed entries are dropped, never fatal."""
+    data = load_json(path or user_dictionary_path(), {})
+    emotions = {}
+    if isinstance(data, dict):
+        raw = data.get("emotions")
+        if isinstance(raw, dict):
+            for emotion, words in raw.items():
+                if emotion not in ALL_EMOTIONS \
+                        or not isinstance(words, dict):
+                    continue
+                clean = {}
+                for word, weight in words.items():
+                    if isinstance(word, str) and word \
+                            and isinstance(weight, (int, float)):
+                        clean[word] = float(weight)
+                if clean:
+                    emotions[emotion] = clean
+    disabled = []
+    if isinstance(data, dict) and isinstance(data.get("disabled"), list):
+        disabled = [w for w in data["disabled"]
+                    if isinstance(w, str) and w]
+    user_name = ""
+    if isinstance(data, dict) and isinstance(data.get("user_name"), str):
+        user_name = data["user_name"]
+    overrides = {}
+    if isinstance(data, dict) and isinstance(data.get("overrides"), dict):
+        for word, own in data["overrides"].items():
+            if isinstance(word, str) and word and isinstance(own, dict):
+                clean = {key: bool(own[key])
+                         for key in MATCH_SETTING_DEFAULTS
+                         if key in own}
+                if clean:
+                    overrides[word] = clean
+    return {"emotions": emotions, "disabled": disabled,
+            "user_name": user_name, "overrides": overrides}
+
+
+def save_user_dictionary(user, path=None):
+    save_json(path or user_dictionary_path(), {
+        "emotions": user.get("emotions", {}),
+        "disabled": user.get("disabled", []),
+        "user_name": user.get("user_name", ""),
+        "overrides": user.get("overrides", {}),
+    })
+
+
+USER_DICTIONARY_BACKUP_KEEP = 5
+
+
+def user_dictionary_backup_paths(path=None):
+    """Snapshot files of the user dictionary, newest first.
+    Snapshots live next to the dictionary as
+    dictionary.user.backup-YYYYMMDD-HHMMSS.json."""
+    path = Path(path) if path else user_dictionary_path()
+    found = []
+    for candidate in path.parent.glob(
+            path.stem + ".backup-*.json"):
+        found.append(candidate)
+    return sorted(found, reverse=True)
+
+
+def snapshot_user_dictionary(path=None, keep=USER_DICTIONARY_BACKUP_KEEP,
+                             now=None):
+    """Save the current user dictionary state as a snapshot and
+    rotate old ones (newest `keep` survive). The whole dictionary
+    state lives in this one file, so a snapshot restores it
+    exactly. Returns the snapshot path."""
+    path = Path(path) if path else user_dictionary_path()
+    stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
+    backup = path.with_name(
+        "{}.backup-{}.json".format(path.stem, stamp))
+    counter = 2
+    while backup.exists():
+        backup = path.with_name(
+            "{}.backup-{}-{}.json".format(path.stem, stamp, counter))
+        counter += 1
+    save_user_dictionary(load_user_dictionary(path), backup)
+    backups = user_dictionary_backup_paths(path)
+    for old in backups[max(keep, 0):]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return backup
+
+
+def restore_user_dictionary_backup(backup_path, path=None):
+    """Replace the user dictionary with a snapshot's contents
+    (full restore, not a merge). Returns the restored dictionary,
+    or None when the snapshot is unreadable."""
+    backup_path = Path(backup_path)
+    if not backup_path.exists():
+        return None
+    data = load_user_dictionary(backup_path)
+    save_user_dictionary(data, path)
+    return data
+
+
+def user_dictionary_set_override(user, word, options):
+    """Store a word's match-option overrides (only the keys in
+    MATCH_SETTING_DEFAULTS are kept)."""
+    clean = {key: bool(options[key])
+             for key in MATCH_SETTING_DEFAULTS if key in options}
+    overrides = user.setdefault("overrides", {})
+    if clean:
+        overrides[word] = clean
+    else:
+        overrides.pop(word, None)
+
+
+def user_dictionary_clear_override(user, word):
+    user.get("overrides", {}).pop(word, None)
+
+
+def base_dictionary(dictionary_path=None):
+    """The shipped-side dictionary: a dictionary.json placed next
+    to the app replaces the bundled default entirely (the
+    long-standing rule); otherwise dictionary.default.json."""
+    path = Path(dictionary_path) if dictionary_path \
+        else HERE / "dictionary.json"
+    if path.exists():
+        return load_json(path, {})
+    return load_json(HERE / "dictionary.default.json", {})
+
+
+def merged_dictionary(base, user):
+    """Base dictionary with the user layer applied: disabled words
+    removed everywhere, then each user word moved into its
+    registered emotion with its registered weight."""
+    merged = {}
+    for emotion, words in dictionary_emotions(base).items():
+        if isinstance(words, list):
+            words = {w: 1.0 for w in words}
+        if isinstance(words, dict):
+            merged[emotion] = dict(words)
+    user = user or {}
+    disabled = set(user.get("disabled") or [])
+    if disabled:
+        for words in merged.values():
+            for word in list(words):
+                if word in disabled:
+                    del words[word]
+    for emotion, words in (user.get("emotions") or {}).items():
+        for word, weight in (words or {}).items():
+            for other in merged.values():
+                other.pop(word, None)
+            merged.setdefault(emotion, {})[word] = weight
+    return {"emotions": merged}
+
+
+def effective_dictionary(dictionary_path=None, user_path=None):
+    """What the scorers actually use: base + user overrides."""
+    return merged_dictionary(base_dictionary(dictionary_path),
+                             load_user_dictionary(user_path))
+
+
+def user_dictionary_set_word(user, word, emotion, weight):
+    """Register (or move) a word to an emotion at a weight, in the
+    user layer.  Also un-disables the word."""
+    word = (word or "").strip()
+    if not word or emotion not in ALL_EMOTIONS:
+        return user
+    for words in user["emotions"].values():
+        words.pop(word, None)
+    user["emotions"] = {e: w for e, w in user["emotions"].items() if w}
+    user["emotions"].setdefault(emotion, {})[word] = float(weight)
+    if word in user["disabled"]:
+        user["disabled"].remove(word)
+    return user
+
+
+def user_dictionary_disable_word(user, word, base):
+    """Delete a word for this user: drop any user registration,
+    and when the base dictionary carries the word, record it as
+    disabled so the base mapping stops applying too."""
+    for words in user["emotions"].values():
+        words.pop(word, None)
+    user["emotions"] = {e: w for e, w in user["emotions"].items() if w}
+    base_words = dictionary_emotions(base)
+    if any(word in words for words in base_words.values()
+           if isinstance(words, (dict, list))) \
+            and word not in user["disabled"]:
+        user["disabled"].append(word)
+    return user
+
+
+def user_dictionary_restore_word(user, word):
+    """Undo a disable: the base mapping applies again."""
+    if word in user["disabled"]:
+        user["disabled"].remove(word)
+    return user
 
 
 WEATHER_CODES = {
@@ -2162,7 +2607,8 @@ def import_avatar_pack(cfg, pack_json_path):
     report = {}
     store = cfg.setdefault("emotion_images", {})
     for emotion, rel_paths in images.items():
-        if emotion not in ALL_EMOTIONS + STATE_IMAGE_STATES:
+        if (emotion not in ALL_EMOTIONS + STATE_IMAGE_STATES
+                and not is_speaking_variant_key(emotion)):
             continue
         added = 0
         current = store.setdefault(emotion, [])
@@ -2582,6 +3028,52 @@ def ensure_image_folders(extra_enabled=False):
                 + (EXTRA_EMOTIONS if extra_enabled else []))
     for emotion in emotions:
         image_dir(emotion).mkdir(parents=True, exist_ok=True)
+    # Speaking variants (1.12): image/<emotion>_speaking/ alongside.
+    for emotion in EMOTIONS + (EXTRA_EMOTIONS if extra_enabled else []):
+        image_dir(speaking_variant_key(emotion)).mkdir(
+            parents=True, exist_ok=True)
+
+
+SPEAKING_VARIANT_SUFFIX = "_speaking"
+
+
+def speaking_variant_key(emotion):
+    """Storage key of an emotion's speaking-variant image set
+    (1.12): the images shown for that emotion while read-aloud is
+    running, stored exactly like a slot of its own
+    (image/<emotion>_speaking/ + emotion_images[<emotion>_speaking])."""
+    return f"{emotion}{SPEAKING_VARIANT_SUFFIX}"
+
+
+def is_speaking_variant_key(key):
+    return (isinstance(key, str)
+            and key.endswith(SPEAKING_VARIANT_SUFFIX)
+            and key[:-len(SPEAKING_VARIANT_SUFFIX)] in ALL_EMOTIONS)
+
+
+def slot_base_emotion(key):
+    """The emotion a storage key belongs to: a speaking variant
+    resolves to its emotion; any other key is itself."""
+    if is_speaking_variant_key(key):
+        return key[:-len(SPEAKING_VARIANT_SUFFIX)]
+    return key
+
+
+def resolve_speaking_slot(cfg, emotion):
+    """Which image set speaks for ``emotion`` (1.12).
+
+    Fallback chain: the emotion's own speaking variant, then the
+    common "speaking" slot (the pre-1.12 behaviour, so existing
+    registrations keep working untouched), then the emotion's
+    normal images.  Returns (slot_key, paths); (None, []) when no
+    set has images, leaving the caller's neutral/icon fallback."""
+    if emotion not in ALL_EMOTIONS:
+        emotion = "neutral"
+    for key in (speaking_variant_key(emotion), "speaking", emotion):
+        paths = emotion_image_paths(cfg, key)
+        if paths:
+            return key, paths
+    return None, []
 
 
 def image_slot_list(cfg):
@@ -2607,6 +3099,9 @@ def state_image_form(cfg, state):
     recorded for the slot: True -> "animation", False -> "auto",
     matching the load_config migration."""
     cfg = cfg or {}
+    # A speaking variant shares its emotion's form setting (1.12:
+    # one form per emotion, not per variant).
+    state = slot_base_emotion(state)
     form = ((cfg.get("state_image_form") or {}).get(state))
     if form in STATE_IMAGE_FORMS:
         return form
