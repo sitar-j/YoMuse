@@ -1961,7 +1961,15 @@ class ImageEditDialog(QDialog):
                 " border-radius:12px; font-weight:bold; }")
             delete_btn.clicked.connect(
                 lambda _=False, p=path: self._delete_one(p))
-            name = QLabel(Path(path).name)
+            # Fixed width, middle-elided: a long file name
+            # must not stretch its grid column (the full name
+            # stays available as the tooltip).
+            full_name = Path(path).name
+            name = QLabel()
+            name.setFixedWidth(120)
+            name.setText(name.fontMetrics().elidedText(
+                full_name, Qt.ElideMiddle, 120))
+            name.setToolTip(full_name)
             name.setAlignment(Qt.AlignCenter)
             cell_layout.addWidget(thumb)
             cell_layout.addWidget(name)
@@ -3883,8 +3891,7 @@ class SettingsDialog(QDialog):
             "アニメーションはそのまま再生）。"))
         self.img_form.currentIndexChanged.connect(
             lambda _idx=0: self._set_state_image_form(
-                self._image_slot, self.img_form.currentData())
-            if self._image_slot in core.STATE_IMAGE_STATES else None)
+                self._image_slot, self.img_form.currentData()))
         form_row.addWidget(self.img_form)
         form_row.addStretch(1)
         editor_layout.addWidget(self.img_form_row)
@@ -4069,13 +4076,17 @@ class SettingsDialog(QDialog):
         self.img_hide_gadget.setChecked(
             slot not in core.gadget_hidden_emotions(self.cfg))
         self.img_hide_gadget.blockSignals(False)
-        # Display-form combo: state slots only.
-        self.img_form_row.setVisible(is_state)
-        if is_state:
-            self.img_form.blockSignals(True)
-            self.img_form.setCurrentIndex(max(0, self.img_form.findData(
-                core.state_image_form(self.cfg, slot))))
-            self.img_form.blockSignals(False)
+        # Display-form combo: every slot.  For an emotion the
+        # form is per emotion, shared by its normal and
+        # speaking variants (core.state_image_form resolves a
+        # variant to the base emotion); state slots keep their
+        # own.  Until 1.12 the row was state-slots-only, which
+        # left emotions fixed at 自動 with no way to change it.
+        self.img_form_row.setVisible(True)
+        self.img_form.blockSignals(True)
+        self.img_form.setCurrentIndex(max(0, self.img_form.findData(
+            core.state_image_form(self.cfg, slot))))
+        self.img_form.blockSignals(False)
         # Trigger words belong to the emotion itself, not to the
         # normal/speaking variant; state slots have none.
         is_state_slot = slot in core.STATE_IMAGE_STATES
