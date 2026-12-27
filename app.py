@@ -3639,6 +3639,15 @@ class SettingsDialog(QDialog):
             if self._image_slot not in core.STATE_IMAGE_STATES
             and self._image_slot != "neutral" else None)
         head.addWidget(self.img_enable)
+        self.img_hide_gadget = QCheckBox(tr("ガジェットのボタンから隠す"))
+        self.img_hide_gadget.setToolTip(tr(
+            "ガジェット下部の感情ボタン一覧からこの感情を隠します"
+            "（拡張感情のみ）。検出や顔の表示は止まりません"))
+        self.img_hide_gadget.toggled.connect(
+            lambda checked: self._toggle_gadget_hidden(
+                self._image_slot, checked)
+            if self._image_slot in core.EXTRA_EMOTIONS else None)
+        head.addWidget(self.img_hide_gadget)
         self.img_title = QLabel("")
         head.addWidget(self.img_title)
         self.img_count = QLabel("")
@@ -3837,6 +3846,13 @@ class SettingsDialog(QDialog):
             self.cfg.get("emotion_enabled", {}).get(
                 slot, slot in core.EMOTIONS))
         self.img_enable.blockSignals(False)
+        # Gadget-button hiding: Extra emotions only — the standard
+        # five always show, so the checkbox itself is not offered.
+        self.img_hide_gadget.setVisible(slot in core.EXTRA_EMOTIONS)
+        self.img_hide_gadget.blockSignals(True)
+        self.img_hide_gadget.setChecked(
+            slot in core.gadget_hidden_emotions(self.cfg))
+        self.img_hide_gadget.blockSignals(False)
         # Display-form combo: state slots only.
         self.img_form_row.setVisible(is_state)
         if is_state:
@@ -3968,6 +3984,26 @@ class SettingsDialog(QDialog):
 
     def _toggle_emotion_enabled(self, emotion, checked):
         self.cfg.setdefault("emotion_enabled", {})[emotion] = checked
+        core.save_json(CONFIG_PATH, self.cfg)
+        if getattr(self, "main", None) is not None and hasattr(self.main, "refresh_from_settings"):
+            self.main.refresh_from_settings()
+
+    def _toggle_gadget_hidden(self, emotion, hidden):
+        """Hide/show one Extra emotion's pill button on the gadget
+        (1.12).  Buttons only — detection and the face are
+        unaffected.  Hiding also un-fixes the emotion: a fixed
+        state with no button to release it would be a trap."""
+        hidden_list = core.gadget_hidden_emotions(self.cfg)
+        if hidden and emotion not in hidden_list:
+            hidden_list.append(emotion)
+        if not hidden and emotion in hidden_list:
+            hidden_list.remove(emotion)
+        self.cfg["gadget_hidden_emotions"] = hidden_list
+        if hidden:
+            fixed = list(self.cfg.get("fixed_emotions", []))
+            if emotion in fixed:
+                fixed.remove(emotion)
+                self.cfg["fixed_emotions"] = fixed
         core.save_json(CONFIG_PATH, self.cfg)
         if getattr(self, "main", None) is not None and hasattr(self.main, "refresh_from_settings"):
             self.main.refresh_from_settings()
@@ -5778,7 +5814,7 @@ class AvatarWindow(QMainWindow):
             auto_btn.clicked.connect(self._set_auto_emotion)
             self.auto_button = auto_btn
             buttons.append(auto_btn)
-            for e in self._available_emotions():
+            for e in core.gadget_button_emotions(self.cfg):
                 btn = QPushButton(emotion_label(e))
                 btn.setToolTip(tr(
                     "押すとこの感情の枠に固定します（複数選択可）。"
@@ -5844,8 +5880,8 @@ class AvatarWindow(QMainWindow):
             fixed.remove(emotion)
         else:
             fixed.append(emotion)
-        # All selected == auto.
-        if set(fixed) >= set(self._available_emotions()):
+        # All (visible) buttons selected == auto.
+        if set(fixed) >= set(core.gadget_button_emotions(self.cfg)):
             fixed = []
         self.cfg["fixed_emotions"] = fixed
         core.save_json(CONFIG_PATH, self.cfg)

@@ -438,5 +438,47 @@ class UserDictionarySnapshotTest(unittest.TestCase):
         self.assertEqual(restored["emotions"], {})
 
 
+class GadgetHiddenEmotionsTest(unittest.TestCase):
+    """Gadget pill-button hiding (1.12 #8): Extra emotions only,
+    buttons only — the enabled set itself never changes."""
+
+    def cfg(self, **kw):
+        base = {"extra_enabled": True,
+                "emotion_enabled": {"shy": True, "ecstasy": True}}
+        base.update(kw)
+        return base
+
+    def test_default_nothing_hidden(self):
+        cfg = self.cfg()
+        self.assertEqual(core.gadget_hidden_emotions(cfg), [])
+        self.assertEqual(core.gadget_button_emotions(cfg),
+                         core.enabled_emotions(cfg))
+
+    def test_hidden_extra_drops_from_buttons_only(self):
+        cfg = self.cfg(gadget_hidden_emotions=["ecstasy", "shy"])
+        self.assertEqual(core.gadget_hidden_emotions(cfg),
+                         ["shy", "ecstasy"])
+        buttons = core.gadget_button_emotions(cfg)
+        self.assertNotIn("ecstasy", buttons)
+        self.assertNotIn("shy", buttons)
+        # Detection scope is untouched.
+        self.assertIn("ecstasy", core.enabled_emotions(cfg))
+        self.assertIn("shy", core.enabled_emotions(cfg))
+
+    def test_standard_five_cannot_be_hidden(self):
+        cfg = self.cfg(gadget_hidden_emotions=["joy", "neutral"])
+        self.assertEqual(core.gadget_hidden_emotions(cfg), [])
+        buttons = core.gadget_button_emotions(cfg)
+        for e in core.EMOTIONS:
+            self.assertIn(e, buttons)
+
+    def test_unknown_and_disabled_entries_ignored(self):
+        cfg = self.cfg(gadget_hidden_emotions=["bogus", "ecstasy"],
+                       emotion_enabled={"ecstasy": False})
+        self.assertEqual(core.gadget_hidden_emotions(cfg), ["ecstasy"])
+        self.assertNotIn("ecstasy", core.gadget_button_emotions(cfg))
+        self.assertNotIn("bogus", core.gadget_button_emotions(cfg))
+
+
 if __name__ == "__main__":
     unittest.main()

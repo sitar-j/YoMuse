@@ -34,6 +34,25 @@ def enabled_emotions(cfg):
     base = EMOTIONS + (EXTRA_EMOTIONS if cfg.get("extra_enabled") else [])
     flags = cfg.get("emotion_enabled", {})
     return [e for e in base if e == "neutral" or flags.get(e, e in EMOTIONS)]
+
+
+def gadget_hidden_emotions(cfg):
+    """Extra emotions hidden from the gadget's button row (1.12).
+
+    Only Extra emotions can be hidden — the standard five always
+    show.  Hiding affects the pill buttons only: detection, face
+    display and image registration keep working (the point is that
+    a button label need not sit on a screen that may be captured
+    or shared)."""
+    raw = (cfg or {}).get("gadget_hidden_emotions") or []
+    return [e for e in EXTRA_EMOTIONS if e in raw]
+
+
+def gadget_button_emotions(cfg):
+    """The emotions that get a pill button on the gadget: the
+    enabled set minus the hidden ones."""
+    hidden = set(gadget_hidden_emotions(cfg))
+    return [e for e in enabled_emotions(cfg) if e not in hidden]
 STATES = ["idle", "thinking", "speaking"]
 # Optional state-image slots (not emotions): image/thinking/ is shown
 # only while Muse is thinking, image/speaking/ only while the chat
