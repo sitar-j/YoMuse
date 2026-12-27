@@ -384,58 +384,53 @@ class MatchOptionsTest(unittest.TestCase):
                 core.load_user_dictionary(path)["overrides"], {})
 
 
-class UserDictionarySnapshotTest(unittest.TestCase):
+class UserDictionarySuspendTest(unittest.TestCase):
+    """無効 (suspend) keeps a user registration so 有効 restores it
+    as-is; 削除 (disable_word) drops the registration.  The import
+    snapshot/backup machinery was abolished in the 1.12 revision:
+    rollback is backup-export + replace-import instead."""
+
     def setUp(self):
-        self.tmp = tempfile.mkdtemp()
-        self.path = Path(self.tmp) / "dictionary.user.json"
+        self.base = {"emotions": {"joy": {"標準語": 2.0}}}
 
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+    def test_suspend_user_word_keeps_registration(self):
+        user = {"emotions": {"shy": {"登録語": 3.0}}, "disabled": [],
+                "user_name": "", "overrides": {}}
+        core.user_dictionary_suspend_word(user, "登録語", self.base)
+        self.assertEqual(user["disabled"], ["登録語"])
+        self.assertEqual(user["emotions"], {"shy": {"登録語": 3.0}})
+        merged = core.merged_dictionary(self.base, user)
+        self.assertNotIn("登録語", merged["emotions"].get("shy", {}))
+        core.user_dictionary_restore_word(user, "登録語")
+        self.assertEqual(user["disabled"], [])
+        merged = core.merged_dictionary(self.base, user)
+        self.assertEqual(merged["emotions"]["shy"]["登録語"], 3.0)
 
-    def _save(self, emotions, disabled=None, user_name=""):
-        core.save_user_dictionary(
-            {"emotions": emotions, "disabled": disabled or [],
-             "user_name": user_name, "overrides": {}}, self.path)
+    def test_suspend_standard_word(self):
+        user = {"emotions": {}, "disabled": [],
+                "user_name": "", "overrides": {}}
+        core.user_dictionary_suspend_word(user, "標準語", self.base)
+        self.assertEqual(user["disabled"], ["標準語"])
+        merged = core.merged_dictionary(self.base, user)
+        self.assertNotIn("標準語", merged["emotions"]["joy"])
 
-    def test_snapshot_restore_round_trip(self):
-        from datetime import datetime as _dt
-        self._save({"joy": {"x": 2.0}}, user_name="J")
-        backup = core.snapshot_user_dictionary(
-            self.path, now=_dt(2026, 12, 27, 13, 50, 0))
-        self.assertTrue(backup.exists())
-        self._save({}, disabled=["x"])
-        restored = core.restore_user_dictionary_backup(
-            backup, self.path)
-        self.assertEqual(restored["emotions"], {"joy": {"x": 2.0}})
-        self.assertEqual(restored["disabled"], [])
-        self.assertEqual(restored["user_name"], "J")
-        self.assertEqual(
-            core.load_user_dictionary(self.path)["emotions"],
-            {"joy": {"x": 2.0}})
+    def test_suspend_unknown_word_is_noop(self):
+        user = {"emotions": {}, "disabled": [],
+                "user_name": "", "overrides": {}}
+        core.user_dictionary_suspend_word(user, "未知語", self.base)
+        self.assertEqual(user["disabled"], [])
 
-    def test_rotation_keeps_newest(self):
-        from datetime import datetime as _dt
-        self._save({"joy": {"x": 1.0}})
-        for sec in range(7):
-            core.snapshot_user_dictionary(
-                self.path, keep=5,
-                now=_dt(2026, 12, 27, 13, 50, sec))
-        backups = core.user_dictionary_backup_paths(self.path)
-        self.assertEqual(len(backups), 5)
-        self.assertIn("135006", backups[0].name)
-        self.assertIn("135002", backups[-1].name)
+    def test_disable_word_drops_registration(self):
+        user = {"emotions": {"shy": {"登録語": 3.0}}, "disabled": [],
+                "user_name": "", "overrides": {}}
+        core.user_dictionary_disable_word(user, "登録語", self.base)
+        self.assertEqual(user["emotions"], {})
+        self.assertEqual(user["disabled"], [])
 
-    def test_restore_missing_backup_returns_none(self):
-        self.assertIsNone(core.restore_user_dictionary_backup(
-            Path(self.tmp) / "nope.json", self.path))
-
-    def test_snapshot_without_existing_file(self):
-        from datetime import datetime as _dt
-        backup = core.snapshot_user_dictionary(
-            self.path, now=_dt(2026, 12, 27, 13, 50, 0))
-        restored = core.restore_user_dictionary_backup(
-            backup, self.path)
-        self.assertEqual(restored["emotions"], {})
+    def test_snapshot_machinery_removed(self):
+        self.assertFalse(hasattr(core, "snapshot_user_dictionary"))
+        self.assertFalse(
+            hasattr(core, "restore_user_dictionary_backup"))
 
 
 class GadgetHiddenEmotionsTest(unittest.TestCase):

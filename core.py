@@ -2388,58 +2388,6 @@ def save_user_dictionary(user, path=None):
     })
 
 
-USER_DICTIONARY_BACKUP_KEEP = 5
-
-
-def user_dictionary_backup_paths(path=None):
-    """Snapshot files of the user dictionary, newest first.
-    Snapshots live next to the dictionary as
-    dictionary.user.backup-YYYYMMDD-HHMMSS.json."""
-    path = Path(path) if path else user_dictionary_path()
-    found = []
-    for candidate in path.parent.glob(
-            path.stem + ".backup-*.json"):
-        found.append(candidate)
-    return sorted(found, reverse=True)
-
-
-def snapshot_user_dictionary(path=None, keep=USER_DICTIONARY_BACKUP_KEEP,
-                             now=None):
-    """Save the current user dictionary state as a snapshot and
-    rotate old ones (newest `keep` survive). The whole dictionary
-    state lives in this one file, so a snapshot restores it
-    exactly. Returns the snapshot path."""
-    path = Path(path) if path else user_dictionary_path()
-    stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
-    backup = path.with_name(
-        "{}.backup-{}.json".format(path.stem, stamp))
-    counter = 2
-    while backup.exists():
-        backup = path.with_name(
-            "{}.backup-{}-{}.json".format(path.stem, stamp, counter))
-        counter += 1
-    save_user_dictionary(load_user_dictionary(path), backup)
-    backups = user_dictionary_backup_paths(path)
-    for old in backups[max(keep, 0):]:
-        try:
-            old.unlink()
-        except OSError:
-            pass
-    return backup
-
-
-def restore_user_dictionary_backup(backup_path, path=None):
-    """Replace the user dictionary with a snapshot's contents
-    (full restore, not a merge). Returns the restored dictionary,
-    or None when the snapshot is unreadable."""
-    backup_path = Path(backup_path)
-    if not backup_path.exists():
-        return None
-    data = load_user_dictionary(backup_path)
-    save_user_dictionary(data, path)
-    return data
-
-
 def user_dictionary_set_override(user, word, options):
     """Store a word's match-option overrides (only the keys in
     MATCH_SETTING_DEFAULTS are kept)."""
@@ -2489,6 +2437,13 @@ def merged_dictionary(base, user):
             for other in merged.values():
                 other.pop(word, None)
             merged.setdefault(emotion, {})[word] = weight
+    if disabled:
+        # A suspended word keeps its user registration (so it can be
+        # re-enabled as-is) but must not match while disabled.
+        for words in merged.values():
+            for word in list(words):
+                if word in disabled:
+                    del words[word]
     return {"emotions": merged}
 
 
@@ -2524,6 +2479,21 @@ def user_dictionary_disable_word(user, word, base):
     if any(word in words for words in base_words.values()
            if isinstance(words, (dict, list))) \
             and word not in user["disabled"]:
+        user["disabled"].append(word)
+    return user
+
+
+def user_dictionary_suspend_word(user, word, base):
+    """Disable a word while KEEPING any user registration, so
+    re-enabling (user_dictionary_restore_word) brings back the
+    registered emotion and weight as-is.  Unlike
+    user_dictionary_disable_word, which drops the registration."""
+    base_words = dictionary_emotions(base)
+    known = any(word in words for words in base_words.values()
+                if isinstance(words, (dict, list))) \
+        or any(word in words
+               for words in user.get("emotions", {}).values())
+    if known and word not in user["disabled"]:
         user["disabled"].append(word)
     return user
 
