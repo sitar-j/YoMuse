@@ -3878,6 +3878,17 @@ class SettingsDialog(QDialog):
             if self._image_slot in core.EXTRA_EMOTIONS else None)
         head.addWidget(self.img_hide_gadget)
         editor_layout.addLayout(head)
+        # Two columns (report #21): the controls on the left,
+        # thumbnails and trigger words on the right, so the
+        # group is not a tall left-aligned stack with its
+        # right half empty.
+        cols = QHBoxLayout()
+        cols.setSpacing(16)
+        left_col = QVBoxLayout()
+        right_col = QVBoxLayout()
+        cols.addLayout(left_col)
+        cols.addLayout(right_col, 1)
+        editor_layout.addLayout(cols)
         self.img_form_row = QWidget()
         form_row = QHBoxLayout(self.img_form_row)
         form_row.setContentsMargins(0, 0, 0, 0)
@@ -3894,7 +3905,7 @@ class SettingsDialog(QDialog):
                 self._image_slot, self.img_form.currentData()))
         form_row.addWidget(self.img_form)
         form_row.addStretch(1)
-        editor_layout.addWidget(self.img_form_row)
+        left_col.addWidget(self.img_form_row)
         # Normal / speaking variant toggle (1.12): emotion slots
         # carry two image sets; the speaking set is what read-aloud
         # shows for that emotion.  State slots have a single set.
@@ -3913,9 +3924,9 @@ class SettingsDialog(QDialog):
                 lambda _=False, v=variant: self._select_image_variant(v))
             variant_row.addWidget(btn)
         variant_row.addStretch(1)
-        editor_layout.addWidget(self.img_variant_row)
+        left_col.addWidget(self.img_variant_row)
         self.img_thumbs = QHBoxLayout()
-        editor_layout.addLayout(self.img_thumbs)
+        right_col.addLayout(self.img_thumbs)
         btn_row = QHBoxLayout()
         self.img_edit_btn = QPushButton(tr("編集"))
         self.img_edit_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
@@ -3942,7 +3953,8 @@ class SettingsDialog(QDialog):
         btn_row.addWidget(self.img_gen_video_btn)
         self._refresh_gen_buttons()
         btn_row.addStretch(1)
-        editor_layout.addLayout(btn_row)
+        left_col.addLayout(btn_row)
+        left_col.addStretch(1)
         # Trigger words for the selected emotion (1.12): shown
         # where the emotion's images are edited; the full table
         # (every emotion, change / delete / register) opens in the
@@ -3952,13 +3964,15 @@ class SettingsDialog(QDialog):
         dict_row.addWidget(self.dict_caption_label)
         self.dict_words_label = QLabel()
         self.dict_words_label.setWordWrap(True)
+        self.dict_words_label.setMinimumWidth(160)
         dict_row.addWidget(self.dict_words_label, 1)
         self.dict_open_btn = QPushButton(tr("トリガー単語一覧…"))
         self.dict_open_btn.setSizePolicy(
             QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.dict_open_btn.clicked.connect(self._open_trigger_words)
         dict_row.addWidget(self.dict_open_btn)
-        editor_layout.addLayout(dict_row)
+        right_col.addLayout(dict_row)
+        right_col.addStretch(1)
         layout.addWidget(editor)
         self._refresh_images()
         pack_row = QHBoxLayout()
@@ -4014,7 +4028,7 @@ class SettingsDialog(QDialog):
             if item.widget():
                 item.widget().deleteLater()
         self.image_chips = {}
-        per_row = 6
+        per_row = 8
         for i, slot in enumerate(slots):
             chip = QPushButton(image_slot_label(slot))
             chip.setCheckable(True)
