@@ -2117,24 +2117,34 @@ def _trigger_terms(word):
     return terms
 
 
-def format_trigger_display(word, and_word="かつ", or_word="または"):
+def format_trigger_display(word, and_word="and", or_word="or"):
     """Pretty-print a trigger entry for display: OR alternatives
     group first (the opposite of the IT convention), shown in
     parentheses when a term has several, and terms join with the
     AND word -- "$avatar ＆ かわいい｜可愛い" becomes
-    "$avatar かつ （かわいい または 可愛い）".  Display only; the
-    stored form never changes."""
+    "'$avatar' 'and' （かわいい 'or' 可愛い）".  The operators
+    and the $avatar / $user variables wear single quotes so
+    they cannot be mistaken for word content (a literal "and"
+    inside an entry stays unquoted).  Display only; the stored
+    form never changes."""
     terms = _trigger_terms(word)
     if terms is None:
         return word
     parts = []
     for alternatives in terms:
-        if len(alternatives) == 1:
-            parts.append(alternatives[0])
+        shown = [_quote_trigger_variables(a) for a in alternatives]
+        if len(shown) == 1:
+            parts.append(shown[0])
         else:
             parts.append("（{}）".format(
-                (" " + or_word + " ").join(alternatives)))
-    return (" " + and_word + " ").join(parts)
+                (" '" + or_word + "' ").join(shown)))
+    return (" '" + and_word + "' ").join(parts)
+
+
+def _quote_trigger_variables(text):
+    for var in ("$avatar", "$avater", "$user"):
+        text = text.replace(var, "'" + var + "'")
+    return text
 
 
 # Match options (1.12).  Three toggles decide how an entry is

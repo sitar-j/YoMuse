@@ -280,9 +280,11 @@ class TriggerExpressionTest(unittest.TestCase):
         f = core.format_trigger_display
         self.assertEqual(f("かわいい"), "かわいい")
         self.assertEqual(f("$avatar ＆ かわいい｜可愛い"),
-                         "$avatar かつ （かわいい または 可愛い）")
-        self.assertEqual(f("赤｜青"), "（赤 または 青）")
-        self.assertEqual(f("a ＆ b", "and", "or"), "a and b")
+                         "'$avatar' 'and' （かわいい 'or' 可愛い）")
+        self.assertEqual(f("赤｜青"), "（赤 'or' 青）")
+        self.assertEqual(f("a ＆ b", "and", "or"), "a 'and' b")
+        self.assertEqual(f("$user ＆ 好き"), "'$user' 'and' 好き")
+        self.assertEqual(f("空 and 海"), "空 and 海")
         self.assertEqual(f("Q&A"), "Q&A")
 
     def test_user_name_round_trip(self):
