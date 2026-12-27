@@ -3887,6 +3887,10 @@ class SettingsDialog(QDialog):
         left_col = QVBoxLayout()
         right_col = QVBoxLayout()
         cols.addLayout(left_col)
+        col_sep = QFrame()
+        col_sep.setFrameShape(QFrame.VLine)
+        col_sep.setFrameShadow(QFrame.Sunken)
+        cols.addWidget(col_sep)
         cols.addLayout(right_col, 1)
         editor_layout.addLayout(cols)
         self.img_form_row = QWidget()
@@ -3953,8 +3957,15 @@ class SettingsDialog(QDialog):
         btn_row.addWidget(self.img_gen_video_btn)
         self._refresh_gen_buttons()
         btn_row.addStretch(1)
-        left_col.addLayout(btn_row)
         left_col.addStretch(1)
+        # The button row is a full-width bottom row (report
+        # #23): the trigger-words list button joins its right
+        # end below, so the words row keeps its full width.
+        row_sep = QFrame()
+        row_sep.setFrameShape(QFrame.HLine)
+        row_sep.setFrameShadow(QFrame.Sunken)
+        editor_layout.addWidget(row_sep)
+        editor_layout.addLayout(btn_row)
         # Trigger words for the selected emotion (1.12): shown
         # where the emotion's images are edited; the full table
         # (every emotion, change / delete / register) opens in the
@@ -3970,7 +3981,7 @@ class SettingsDialog(QDialog):
         self.dict_open_btn.setSizePolicy(
             QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.dict_open_btn.clicked.connect(self._open_trigger_words)
-        dict_row.addWidget(self.dict_open_btn)
+        btn_row.addWidget(self.dict_open_btn)
         right_col.addLayout(dict_row)
         right_col.addStretch(1)
         layout.addWidget(editor)
